@@ -7,7 +7,7 @@ section: utils
 priority: optional
 maintainer: "WheelShed <mancuoj@gmail.com>"
 description: |
-  更轻、更快的 Linux 桌面终端，基于 CPUI 纯 CPU 渲染
+  轻量、原生的 Linux 终端
 homepage: "https://github.com/wheelshed/forge"
 license: Apache-2.0
 

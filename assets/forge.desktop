@@ -2,7 +2,7 @@
 Type=Application
 Name=Forge
 GenericName=终端模拟器
-Comment=更轻、更快的 Linux 桌面终端
+Comment=轻量、原生的 Linux 终端
 Exec=/usr/bin/forge
 Icon=io.github.wheelshed.forge
 Terminal=false

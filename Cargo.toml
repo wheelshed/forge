@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.91"
 license = "Apache-2.0"
-description = "更轻、更快的 Linux 桌面终端，基于 CPUI 纯 CPU 渲染"
+description = "轻量、原生的 Linux 终端"
 repository = "https://github.com/wheelshed/forge"
 
 [dependencies]
