@@ -28,6 +28,9 @@ pub enum UserEvent {
     PtyExit(PaneId),
     PtyClipboardStore(String),
     UpdaterTick,
+    FontsLoaded(Vec<String>),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    SystemTheme(bool),
     #[cfg(all(unix, not(target_os = "macos")))]
     XimWake,
 }
@@ -296,10 +299,15 @@ impl Drop for PtyPane {
 }
 
 fn build_term_config(config: &Config) -> TermConfig {
+    let shape = match config.cursor_style {
+        crate::config::CursorStylePref::Bar => CursorShape::Beam,
+        crate::config::CursorStylePref::Block => CursorShape::Block,
+        crate::config::CursorStylePref::Underline => CursorShape::Underline,
+    };
     TermConfig {
         scrolling_history: config.scrollback,
         default_cursor_style: CursorStyle {
-            shape: CursorShape::Beam,
+            shape,
             blinking: config.cursor_blink,
         },
         ..TermConfig::default()

@@ -11,8 +11,8 @@ Every code architecture decision and UI element must trace directly to real refe
   - Rounded card split panes (`8px` radius, `8px` outer inset/gutter, unified pane surface with **no** dividing rule under the `32px` pane header, subtle glass-rim hairline border).
   - Active pane keeps the deepest dark ground; inactive split panes lift slightly (`+2.5%` white in dark) with dimmed header (`0.75`) and content (`0.18`).
   - Floating right-click context menus (`12px` radius, `28px` rows, grouped hairlines, right-aligned shortcut hints) for tabs and panes.
-  - Two-column Rex Settings modal (`General` / `Themes` / `Terminal` / `Shortcuts`) with visual `Merino Light`/`Merino Dark` preview tiles and `36×20` pill toggle switches.
-  - Built-in themes strictly limited to 1 Dark/Light pair: **Merino Dark** & **Merino Light**.
+  - Two-column Rex Settings modal (`General` / `Themes` / `Terminal` / `Shortcuts`) with 3-way `System / Light / Dark` appearance selector, 8 verbatim Rex theme tiles (4 Light: `Merino Light`, `Alpine Milk`, `Buttercream Diner`, `Coastal Linen`; 4 Dark: `Merino Dark`, `Abyssal Trench`, `Basalt Shore`, `Cathode Amber`), live system monospace font switcher, line height %, cursor style, copy-on-select, pane padding, and `36×20` pill toggle switches.
+  - Linux system dark/light detection (`src/color_scheme.rs`, matching Winc) via XDG Desktop Portal (`dbus-send`) + `gsettings` fallback; macOS via `winit` `Window::theme()` / `ThemeChanged`.
 - **Default Fonts & Fallback**: **Ghostty** (`src/font/embedded.zig`) + **ELYTerminal** (`assets/fonts/`) + **Winc** (`cpui-render`):
   - Terminal default embeds `JetBrainsMono-{Regular,Bold,Italic,BoldItalic}.ttf` + `SymbolsNerdFontMono-Regular.ttf` via `FontSpec::Bytes`, with `cpui-render` system `fontconfig` CJK fallback and user config override.
   - UI chrome font leaves `FontSet.ui = []` (matching Winc) so `fontconfig` resolves the platform UI font.

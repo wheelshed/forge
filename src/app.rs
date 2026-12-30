@@ -79,6 +79,9 @@ struct ForgeApp {
     preedit_caret: usize,
     settings_open: bool,
     settings_page: SettingsPage,
+    system_dark: bool,
+    mono_fonts: Vec<String>,
+    font_list_scroll: f32,
     context_menu: Option<ContextMenu>,
     window_focused: bool,
     cursor_visible: bool,
@@ -110,6 +113,9 @@ impl ForgeApp {
             preedit_caret: 0,
             settings_open: false,
             settings_page: SettingsPage::General,
+            system_dark: true,
+            mono_fonts: Vec::new(),
+            font_list_scroll: 0.0,
             context_menu: None,
             window_focused: true,
             cursor_visible: true,
@@ -153,7 +159,7 @@ impl ForgeApp {
         } else {
             Rect::new(0.0, 0.0, 900.0, 680.0)
         };
-        let (cols, rows) = grid_dimensions(area, cw, lh);
+        let (cols, rows) = grid_dimensions(area, self.config.pane_padding, cw, lh);
         SpawnGrid {
             cols,
             rows,
@@ -212,7 +218,7 @@ impl ForgeApp {
             tab.layout.layout(area, OUTER_GAP).0
         };
         for (id, card) in rects {
-            let (cols, rows) = grid_dimensions(card, cw, lh);
+            let (cols, rows) = grid_dimensions(card, self.config.pane_padding, cw, lh);
             if let Some(pane) = self.workspace.panes.get_mut(&id) {
                 pane.resize(cols, rows, cw.round() as u16, lh.round() as u16);
             }
@@ -282,12 +288,59 @@ impl ForgeApp {
         self.request_redraw();
     }
 
-    fn set_theme(&mut self, mode: crate::theme::ThemeMode) {
+    fn active_theme(&self) -> &'static crate::theme::Theme {
+        self.config.active_theme(self.system_dark)
+    }
+
+    fn sync_renderer_bg(&mut self) {
+        let bg = self.active_theme().sidebar;
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_background(bg);
+        }
+    }
+
+    fn spawn_font_scan(&self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let mut mono: Vec<String> = cpui_render::installed_fonts()
+                .iter()
+                .filter(|f| f.monospaced)
+                .map(|f| f.name.clone())
+                .collect();
+            mono.dedup();
+            let _ = proxy.send_event(UserEvent::FontsLoaded(mono));
+        });
+    }
+
+    fn probe_system_theme(&self) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                if let Some(dark) = crate::color_scheme::detect_system_dark() {
+                    let _ = proxy.send_event(UserEvent::SystemTheme(dark));
+                }
+            });
+        }
+    }
+
+    fn apply_font_family(&mut self, family: String) {
+        self.config.font_family = family;
+        let _ = self.config.save();
+        let fonts = build_font_set(&self.config.font_family);
+        if let Some(r) = self.renderer.as_mut()
+            && let Err(err) = r.set_fonts(&fonts)
+        {
+            eprintln!("[forge] 切换字体失败: {err}");
+        }
+        self.need_resize_sync = true;
+        self.request_redraw();
+    }
+
+    fn set_appearance(&mut self, mode: crate::theme::ThemeMode) {
         self.config.theme = mode;
         let _ = self.config.save();
-        if let Some(r) = self.renderer.as_mut() {
-            r.set_background(mode.palette().sidebar);
-        }
+        self.sync_renderer_bg();
         self.request_redraw();
     }
 
@@ -323,7 +376,10 @@ impl ForgeApp {
                 self.workspace.move_tab(idx, 1);
                 self.request_redraw();
             }
-            HitAction::ToggleTheme => self.set_theme(self.config.theme.toggle()),
+            HitAction::ToggleTheme => {
+                let next = self.config.theme.toggle_visual(self.system_dark);
+                self.set_appearance(next);
+            }
             HitAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
@@ -376,17 +432,76 @@ impl ForgeApp {
                 self.settings_page = page;
                 self.request_redraw();
             }
-            HitAction::SettingsTheme(mode) => self.set_theme(mode),
+            HitAction::SettingsAppearance(mode) => self.set_appearance(mode),
+            HitAction::SettingsLightTheme(id) => {
+                self.config.light_theme = id.to_string();
+                if self.config.theme.is_dark(self.system_dark) {
+                    self.config.theme = crate::theme::ThemeMode::Light;
+                }
+                let _ = self.config.save();
+                self.sync_renderer_bg();
+                self.request_redraw();
+            }
+            HitAction::SettingsDarkTheme(id) => {
+                self.config.dark_theme = id.to_string();
+                if !self.config.theme.is_dark(self.system_dark) {
+                    self.config.theme = crate::theme::ThemeMode::Dark;
+                }
+                let _ = self.config.save();
+                self.sync_renderer_bg();
+                self.request_redraw();
+            }
+            HitAction::SettingsFontFamily(idx) => {
+                let family = idx
+                    .and_then(|i| self.mono_fonts.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+                self.apply_font_family(family);
+            }
             HitAction::SettingsFontSmaller => self.adjust_font_size(-1.0),
             HitAction::SettingsFontLarger => self.adjust_font_size(1.0),
+            HitAction::SettingsLineHeightSmaller => {
+                self.config.line_height_pct = self.config.line_height_pct.saturating_sub(5).max(85);
+                let _ = self.config.save();
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::SettingsLineHeightLarger => {
+                self.config.line_height_pct = (self.config.line_height_pct + 5).min(180);
+                let _ = self.config.save();
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::SettingsCursorStyle(style) => {
+                self.config.cursor_style = style;
+                let _ = self.config.save();
+                self.reset_blink();
+                self.request_redraw();
+            }
             HitAction::SettingsToggleBlink => {
                 self.config.cursor_blink = !self.config.cursor_blink;
                 let _ = self.config.save();
                 self.reset_blink();
                 self.request_redraw();
             }
+            HitAction::SettingsToggleCopyOnSelect => {
+                self.config.copy_on_select = !self.config.copy_on_select;
+                let _ = self.config.save();
+                self.request_redraw();
+            }
             HitAction::SettingsToggleSidebarDefault => {
                 self.config.sidebar_visible = !self.config.sidebar_visible;
+                let _ = self.config.save();
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::SettingsToggleFadeInactive => {
+                self.config.fade_inactive = !self.config.fade_inactive;
+                let _ = self.config.save();
+                self.request_redraw();
+            }
+            HitAction::SettingsPanePadding(pad) => {
+                self.config.pane_padding = pad;
                 let _ = self.config.save();
                 self.need_resize_sync = true;
                 self.request_redraw();
@@ -672,10 +787,10 @@ impl ForgeApp {
         if self.need_resize_sync {
             self.sync_pane_sizes();
         }
+        let theme = self.active_theme();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        let theme = self.config.theme.palette();
         let state = RenderState {
             workspace: &self.workspace,
             config: &self.config,
@@ -688,6 +803,9 @@ impl ForgeApp {
             preedit_caret: self.preedit_caret,
             settings_open: self.settings_open,
             settings_page: self.settings_page,
+            system_dark: self.system_dark,
+            mono_fonts: &self.mono_fonts,
+            font_list_scroll: self.font_list_scroll,
             context_menu: self.context_menu.as_ref(),
             window_focused: self.window_focused,
         };
@@ -735,9 +853,12 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             }
         };
         window.set_ime_allowed(true);
+        if let Some(os_theme) = window.theme() {
+            self.system_dark = os_theme == winit::window::Theme::Dark;
+        }
 
         let fonts = build_font_set(&self.config.font_family);
-        let bg = self.config.theme.palette().sidebar;
+        let bg = self.active_theme().sidebar;
         let renderer = match Renderer::new(window.clone(), bg, &fonts) {
             Ok(r) => r,
             Err(err) => {
@@ -751,6 +872,8 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         self.renderer = Some(renderer);
         self.spawn_new_tab();
         self.trigger_auto_update_check();
+        self.spawn_font_scan();
+        self.probe_system_theme();
         self.reset_blink();
         self.request_redraw();
     }
@@ -795,6 +918,20 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     self.request_redraw();
                 }
             }
+            UserEvent::FontsLoaded(fonts) => {
+                self.mono_fonts = fonts;
+                if self.settings_open && self.settings_page == SettingsPage::Terminal {
+                    self.request_redraw();
+                }
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            UserEvent::SystemTheme(dark) => {
+                if self.system_dark != dark {
+                    self.system_dark = dark;
+                    self.sync_renderer_bg();
+                    self.request_redraw();
+                }
+            }
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::XimWake => {
                 for ev in crate::x11::xim::drain_events() {
@@ -831,6 +968,14 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 self.need_resize_sync = true;
                 self.request_redraw();
             }
+            WindowEvent::ThemeChanged(os_theme) => {
+                let dark = os_theme == winit::window::Theme::Dark;
+                if self.system_dark != dark {
+                    self.system_dark = dark;
+                    self.sync_renderer_bg();
+                    self.request_redraw();
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
                 #[cfg(all(unix, not(target_os = "macos")))]
@@ -839,6 +984,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 }
                 if focused {
                     self.trigger_auto_update_check();
+                    self.probe_system_theme();
                 }
                 self.reset_blink();
                 self.request_redraw();
@@ -968,6 +1114,9 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             }
                         }
                         ElementState::Released => {
+                            if self.selecting_pane.is_some() && self.config.copy_on_select {
+                                self.copy_selection();
+                            }
                             self.dragging_divider = None;
                             self.selecting_pane = None;
                         }
@@ -1001,6 +1150,23 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.settings_open {
+                    if self.settings_page == SettingsPage::Terminal
+                        && let Some((hx, hy)) = self.hover_pos
+                        && self
+                            .hits
+                            .font_list_rect
+                            .is_some_and(|r| crate::render::rect_contains(r, hx, hy))
+                    {
+                        let dy = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => -y * 34.0,
+                            MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
+                        };
+                        let total = (1 + self.mono_fonts.len()) as f32 * 34.0 + 12.0;
+                        let view_h = self.hits.font_list_rect.map_or(200.0, |r| r.h - 2.0);
+                        let max_scroll = (total - view_h).max(0.0);
+                        self.font_list_scroll = (self.font_list_scroll + dy).clamp(0.0, max_scroll);
+                        self.request_redraw();
+                    }
                     return;
                 }
                 let lines = match delta {

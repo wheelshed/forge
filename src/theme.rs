@@ -1,7 +1,6 @@
-//! Rex Merino Dark & Merino Light color tokens.
+//! Rex built-in Light & Dark themes (4 Light + 4 Dark).
 //!
-//! Values extracted verbatim from Rex's `SuperUI_SuperDesignTokens.bundle/.../themes.json`
-//! (`merino-dark` and `merino-light`).
+//! All values extracted verbatim from Rex's `SuperUI_SuperDesignTokens.bundle/.../themes.json`.
 
 use cpui_render::Color;
 use serde::{Deserialize, Serialize};
@@ -10,28 +9,33 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
-    Dark,
+    System,
     Light,
+    Dark,
 }
 
 impl ThemeMode {
-    pub fn toggle(self) -> Self {
+    pub fn is_dark(self, system_dark: bool) -> bool {
         match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
         }
     }
 
-    pub fn palette(self) -> &'static Theme {
-        match self {
-            Self::Dark => &MERINO_DARK,
-            Self::Light => &MERINO_LIGHT,
+    pub fn toggle_visual(self, system_dark: bool) -> Self {
+        if self.is_dark(system_dark) {
+            Self::Light
+        } else {
+            Self::Dark
         }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    pub id: &'static str,
+    pub name: &'static str,
     pub is_dark: bool,
     #[allow(dead_code)]
     /// Outer window canvas (`--super-bg`).
@@ -117,14 +121,44 @@ impl Theme {
         }
     }
 
-    /// Blends `fg` toward `bg` by `amount` (0.0 = unchanged, 1.0 = bg), matching Rex's
-    /// `Workspace.inactivePaneFadeMode = both`.
     pub fn dim_color(fg: Color, bg: Color, amount: f32) -> Color {
         fg.mix(bg, amount.clamp(0.0, 1.0))
     }
 }
 
+pub const LIGHT_THEMES: &[&Theme] = &[
+    &MERINO_LIGHT,
+    &ALPINE_MILK,
+    &BUTTERCREAM_DINER,
+    &COASTAL_LINEN,
+];
+
+pub const DARK_THEMES: &[&Theme] = &[
+    &MERINO_DARK,
+    &ABYSSAL_TRENCH,
+    &BASALT_SHORE,
+    &CATHODE_AMBER,
+];
+
+pub fn find_light(id: &str) -> &'static Theme {
+    LIGHT_THEMES
+        .iter()
+        .copied()
+        .find(|t| t.id == id)
+        .unwrap_or(&MERINO_LIGHT)
+}
+
+pub fn find_dark(id: &str) -> &'static Theme {
+    DARK_THEMES
+        .iter()
+        .copied()
+        .find(|t| t.id == id)
+        .unwrap_or(&MERINO_DARK)
+}
+
 pub const MERINO_DARK: Theme = Theme {
+    id: "merino-dark",
+    name: "Merino Dark",
     is_dark: true,
     bg: rgb(12, 14, 17),
     sidebar: rgb(19, 21, 25),
@@ -167,7 +201,144 @@ pub const MERINO_DARK: Theme = Theme {
     ],
 };
 
+pub const ABYSSAL_TRENCH: Theme = Theme {
+    id: "abyssal-trench",
+    name: "Abyssal Trench",
+    is_dark: true,
+    bg: rgb(6, 16, 26),
+    sidebar: rgb(13, 23, 32),
+    raised: rgb(22, 32, 42),
+    pane_inactive: rgb(10, 20, 29),
+    term_bg: rgb(10, 20, 29),
+    border: rgb(37, 50, 61),
+    border_strong: rgb(56, 70, 82),
+    hover: rgba(184, 205, 217, 12),
+    selected: rgba(184, 205, 217, 22),
+    text: rgb(184, 205, 217),
+    text_secondary: rgb(118, 136, 148),
+    text_tertiary: rgb(91, 107, 119),
+    accent: rgb(79, 227, 193),
+    accent_solid: rgb(79, 227, 193),
+    accent_on_solid: rgb(6, 16, 26),
+    accent_dim: rgba(79, 227, 193, 23),
+    danger: rgb(226, 106, 106),
+    success: rgb(82, 199, 154),
+    tt_fg: Color::hex(0xb8cdd9),
+    tt_cursor: Color::hex(0x4fe3c1),
+    tt_selection_bg: rgba(79, 227, 193, 88),
+    ansi: [
+        Color::hex(0x0e1c29),
+        Color::hex(0xe26a6a),
+        Color::hex(0x52c79a),
+        Color::hex(0xd4b25e),
+        Color::hex(0x4a90c9),
+        Color::hex(0x9179c9),
+        Color::hex(0x3fbdc9),
+        Color::hex(0x9db4c2),
+        Color::hex(0x47606f),
+        Color::hex(0xf18787),
+        Color::hex(0x74dcb2),
+        Color::hex(0xe6ca7f),
+        Color::hex(0x6dabdd),
+        Color::hex(0xab95dc),
+        Color::hex(0x64d5df),
+        Color::hex(0xdcebf3),
+    ],
+};
+
+pub const BASALT_SHORE: Theme = Theme {
+    id: "basalt-shore",
+    name: "Basalt Shore",
+    is_dark: true,
+    bg: rgb(20, 24, 26),
+    sidebar: rgb(27, 31, 33),
+    raised: rgb(37, 40, 42),
+    pane_inactive: rgb(24, 28, 30),
+    term_bg: rgb(24, 28, 30),
+    border: rgb(51, 56, 58),
+    border_strong: rgb(70, 76, 78),
+    hover: rgba(200, 211, 211, 10),
+    selected: rgba(200, 211, 211, 18),
+    text: rgb(200, 211, 211),
+    text_secondary: rgb(135, 144, 144),
+    text_tertiary: rgb(106, 114, 115),
+    accent: rgb(127, 216, 196),
+    accent_solid: rgb(127, 216, 196),
+    accent_on_solid: rgb(20, 24, 26),
+    accent_dim: rgba(127, 216, 196, 21),
+    danger: rgb(221, 122, 114),
+    success: rgb(124, 191, 160),
+    tt_fg: Color::hex(0xc8d3d3),
+    tt_cursor: Color::hex(0x7fd8c4),
+    tt_selection_bg: rgba(127, 216, 196, 88),
+    ansi: [
+        Color::hex(0x1f2527),
+        Color::hex(0xdd7a72),
+        Color::hex(0x7cbfa0),
+        Color::hex(0xd2b071),
+        Color::hex(0x729fc0),
+        Color::hex(0xa68fc0),
+        Color::hex(0x66c2b5),
+        Color::hex(0xa9b7b7),
+        Color::hex(0x576466),
+        Color::hex(0xea948d),
+        Color::hex(0x97d5b7),
+        Color::hex(0xe3c78e),
+        Color::hex(0x8fb8d4),
+        Color::hex(0xbcaad4),
+        Color::hex(0x86d9cc),
+        Color::hex(0xe5eded),
+    ],
+};
+
+pub const CATHODE_AMBER: Theme = Theme {
+    id: "cathode-amber",
+    name: "Cathode Amber",
+    is_dark: true,
+    bg: rgb(20, 15, 8),
+    sidebar: rgb(26, 22, 15),
+    raised: rgb(36, 31, 24),
+    pane_inactive: rgb(24, 19, 13),
+    term_bg: rgb(24, 19, 13),
+    border: rgb(58, 47, 30),
+    border_strong: rgb(81, 67, 44),
+    hover: rgba(240, 200, 138, 12),
+    selected: rgba(240, 200, 138, 21),
+    text: rgb(240, 200, 138),
+    text_secondary: rgb(157, 130, 89),
+    text_tertiary: rgb(124, 102, 69),
+    accent: rgb(255, 182, 66),
+    accent_solid: rgb(255, 182, 66),
+    accent_on_solid: rgb(20, 15, 8),
+    accent_dim: rgba(255, 182, 66, 24),
+    danger: rgb(232, 118, 63),
+    success: rgb(184, 168, 63),
+    tt_fg: Color::hex(0xf0c88a),
+    tt_cursor: Color::hex(0xffb642),
+    tt_selection_bg: rgba(255, 182, 66, 88),
+    ansi: [
+        Color::hex(0x241a0e),
+        Color::hex(0xe8763f),
+        Color::hex(0xb8a83f),
+        Color::hex(0xffb642),
+        Color::hex(0xc98d4f),
+        Color::hex(0xcf8a62),
+        Color::hex(0xd4a852),
+        Color::hex(0xcfa972),
+        Color::hex(0x7a6238),
+        Color::hex(0xf2925f),
+        Color::hex(0xd0c05e),
+        Color::hex(0xffcc70),
+        Color::hex(0xdca86e),
+        Color::hex(0xe2a67f),
+        Color::hex(0xe7c077),
+        Color::hex(0xffe8c2),
+    ],
+};
+
 pub const MERINO_LIGHT: Theme = Theme {
+    id: "merino-light",
+    name: "Merino Light",
     is_dark: false,
     bg: rgb(246, 247, 249),
     sidebar: rgb(236, 238, 242),
@@ -176,7 +347,7 @@ pub const MERINO_LIGHT: Theme = Theme {
     term_bg: rgb(255, 255, 255),
     border: rgb(231, 233, 235),
     border_strong: rgb(209, 210, 213),
-    hover: rgba(31, 35, 40, 11),
+    hover: rgba(31, 35, 40, 10),
     selected: rgba(31, 35, 40, 20),
     text: rgb(31, 35, 40),
     text_secondary: rgb(105, 109, 113),
@@ -210,15 +381,154 @@ pub const MERINO_LIGHT: Theme = Theme {
     ],
 };
 
+pub const ALPINE_MILK: Theme = Theme {
+    id: "alpine-milk",
+    name: "Alpine Milk",
+    is_dark: false,
+    bg: rgb(250, 250, 250),
+    sidebar: rgb(240, 240, 240),
+    raised: rgb(251, 252, 254),
+    pane_inactive: rgb(250, 251, 253),
+    term_bg: rgb(250, 251, 253),
+    border: rgb(234, 235, 235),
+    border_strong: rgb(211, 212, 214),
+    hover: rgba(51, 57, 64, 12),
+    selected: rgba(51, 57, 64, 22),
+    text: rgb(51, 57, 64),
+    text_secondary: rgb(105, 110, 116),
+    text_tertiary: rgb(135, 139, 144),
+    accent: rgb(45, 111, 177),
+    accent_solid: rgb(54, 121, 189),
+    accent_on_solid: rgb(255, 255, 255),
+    accent_dim: rgba(45, 111, 177, 33),
+    danger: rgb(187, 69, 61),
+    success: rgb(54, 122, 66),
+    tt_fg: Color::hex(0x333940),
+    tt_cursor: Color::hex(0x4a90d9),
+    tt_selection_bg: rgba(54, 121, 189, 62),
+    ansi: [
+        Color::hex(0x333940),
+        Color::hex(0xc94f46),
+        Color::hex(0x4a9256),
+        Color::hex(0xb28422),
+        Color::hex(0x3d7cc9),
+        Color::hex(0x8a5fb0),
+        Color::hex(0x2e8fa0),
+        Color::hex(0xd7dade),
+        Color::hex(0x757d86),
+        Color::hex(0xe0655b),
+        Color::hex(0x58ab66),
+        Color::hex(0xc9982e),
+        Color::hex(0x5292dd),
+        Color::hex(0xa075c6),
+        Color::hex(0x3ba6b8),
+        Color::hex(0xffffff),
+    ],
+};
+
+pub const BUTTERCREAM_DINER: Theme = Theme {
+    id: "buttercream-diner",
+    name: "Buttercream Diner",
+    is_dark: false,
+    bg: rgb(251, 243, 221),
+    sidebar: rgb(240, 233, 214),
+    raised: rgb(253, 248, 235),
+    pane_inactive: rgb(252, 246, 230),
+    term_bg: rgb(252, 246, 230),
+    border: rgb(236, 228, 206),
+    border_strong: rgb(215, 205, 185),
+    hover: rgba(77, 63, 51, 12),
+    selected: rgba(77, 63, 51, 24),
+    text: rgb(77, 63, 51),
+    text_secondary: rgb(117, 103, 89),
+    text_tertiary: rgb(145, 132, 116),
+    accent: rgb(176, 72, 39),
+    accent_solid: rgb(192, 84, 50),
+    accent_on_solid: rgb(255, 255, 255),
+    accent_dim: rgba(176, 72, 39, 32),
+    danger: rgb(189, 59, 40),
+    success: rgb(74, 116, 42),
+    tt_fg: Color::hex(0x4d3f33),
+    tt_cursor: Color::hex(0xd1603d),
+    tt_selection_bg: rgba(192, 84, 50, 62),
+    ansi: [
+        Color::hex(0x4d3f33),
+        Color::hex(0xc8432f),
+        Color::hex(0x5c8a3c),
+        Color::hex(0xac7c14),
+        Color::hex(0x3f74a8),
+        Color::hex(0xa2538c),
+        Color::hex(0x38857a),
+        Color::hex(0xecdfc2),
+        Color::hex(0x8a7a68),
+        Color::hex(0xe0553f),
+        Color::hex(0x6fa24a),
+        Color::hex(0xc79320),
+        Color::hex(0x5089bf),
+        Color::hex(0xb968a2),
+        Color::hex(0x479e91),
+        Color::hex(0xfffcf2),
+    ],
+};
+
+pub const COASTAL_LINEN: Theme = Theme {
+    id: "coastal-linen",
+    name: "Coastal Linen",
+    is_dark: false,
+    bg: rgb(250, 246, 238),
+    sidebar: rgb(239, 236, 229),
+    raised: rgb(252, 250, 245),
+    pane_inactive: rgb(251, 248, 242),
+    term_bg: rgb(251, 248, 242),
+    border: rgb(234, 231, 225),
+    border_strong: rgb(210, 209, 205),
+    hover: rgba(61, 70, 82, 13),
+    selected: rgba(61, 70, 82, 24),
+    text: rgb(61, 70, 82),
+    text_secondary: rgb(101, 108, 116),
+    text_tertiary: rgb(132, 137, 142),
+    accent: rgb(18, 117, 138),
+    accent_solid: rgb(32, 128, 150),
+    accent_on_solid: rgb(255, 255, 255),
+    accent_dim: rgba(18, 117, 138, 33),
+    danger: rgb(179, 74, 61),
+    success: rgb(65, 118, 56),
+    tt_fg: Color::hex(0x3d4652),
+    tt_cursor: Color::hex(0x2f8fa6),
+    tt_selection_bg: rgba(32, 128, 150, 62),
+    ansi: [
+        Color::hex(0x3d4652),
+        Color::hex(0xc25547),
+        Color::hex(0x57904d),
+        Color::hex(0xac8125),
+        Color::hex(0x3a74ad),
+        Color::hex(0x91589a),
+        Color::hex(0x2f8fa6),
+        Color::hex(0xe3dccb),
+        Color::hex(0x7a828c),
+        Color::hex(0xd96a5a),
+        Color::hex(0x68a95d),
+        Color::hex(0xc39631),
+        Color::hex(0x4c89c4),
+        Color::hex(0xa86db1),
+        Color::hex(0x3ba6bf),
+        Color::hex(0xfefcf7),
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn merino_tokens() {
-        assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
-        assert!(ThemeMode::Dark.palette().is_dark);
-        assert!(!ThemeMode::Light.palette().is_dark);
-        assert_eq!(MERINO_DARK.indexed_color(1), MERINO_DARK.ansi[1]);
+    fn rex_theme_registry() {
+        assert_eq!(LIGHT_THEMES.len(), 4);
+        assert_eq!(DARK_THEMES.len(), 4);
+        assert!(ThemeMode::System.is_dark(true));
+        assert!(!ThemeMode::System.is_dark(false));
+        assert_eq!(find_dark("abyssal-trench").name, "Abyssal Trench");
+        assert_eq!(find_light("buttercream-diner").name, "Buttercream Diner");
+        assert_eq!(find_dark("unknown").id, "merino-dark");
+        assert_eq!(find_light("unknown").id, "merino-light");
     }
 }

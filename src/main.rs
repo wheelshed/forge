@@ -1,4 +1,5 @@
 mod app;
+mod color_scheme;
 mod config;
 mod fonts;
 mod install;
@@ -138,8 +139,16 @@ fn dump_screenshot(
         ..Config::default()
     };
     let fonts = build_font_set(&config.font_family);
-    let theme = mode.palette();
+    let system_dark = mode != ThemeMode::Light;
+    let theme = config.active_theme(system_dark);
     let ws = Workspace::demo_for_screenshot();
+    let demo_fonts = vec![
+        "Maple Mono NF CN".to_string(),
+        "Sarasa Mono SC".to_string(),
+        "LXGW WenKai Mono".to_string(),
+        "SF Mono".to_string(),
+        "Menlo".to_string(),
+    ];
     let menu = show_menu.then_some(ContextMenu {
         x: 136.0,
         y: 88.0,
@@ -162,6 +171,9 @@ fn dump_screenshot(
         preedit_caret: 0,
         settings_open,
         settings_page,
+        system_dark,
+        mono_fonts: &demo_fonts,
+        font_list_scroll: 0.0,
         context_menu: menu.as_ref(),
         window_focused: true,
     };
