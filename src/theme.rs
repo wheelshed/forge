@@ -33,6 +33,7 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub is_dark: bool,
+    #[allow(dead_code)]
     /// Outer window canvas (`--super-bg`).
     pub bg: Color,
     /// Left vertical tab sidebar (`--super-sidebar`).

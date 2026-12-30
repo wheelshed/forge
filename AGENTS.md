@@ -6,11 +6,12 @@ Forge is a minimal, pure-CPU-rendered desktop terminal emulator targeting Linux 
 
 Every code architecture decision and UI element must trace directly to real reference source code or screenshots:
 
-- **UI Layout, Chrome & Motion**: **Rex** (Superlogical) official 2× Dark/Light screenshots + local `merino-dark` / `merino-light` design tokens:
-  - Collapsible left vertical tab sidebar (`186px`, pill active state, minimal bottom utility bar).
-  - Rounded card split panes (`8px` radius, `1px` hairline border, `6px` gap over window canvas).
-  - `32px` pane header bar (left: icon + title + muted cwd; right: hairline split-right / split-down / zoom / close buttons).
-  - Inactive split panes dimmed (`inactivePaneFadeMode = both`); `bar` cursor.
+- **UI Layout, Chrome & Motion**: **Rex** (Superlogical) real screenshots + **`huacnlee/nex`** (`tokens.ts`, `Sidebar.tsx`, `Panes.tsx`, `Toolbar.tsx`, `SettingsWindow.tsx`, `ThemesPage.tsx`) + local `merino-dark` / `merino-light` design tokens:
+  - Seamless left vertical tab sidebar (`186px`, no hard divider line in comfortable mode, single-line `30px` full-capsule tab pills with dark green-`>_` badges and inline muted cwd, minimal top/bottom icon bars).
+  - Rounded card split panes (`8px` radius, `8px` outer inset/gutter, unified pane surface with **no** dividing rule under the `32px` pane header, subtle glass-rim hairline border).
+  - Active pane keeps the deepest dark ground; inactive split panes lift slightly (`+2.5%` white in dark) with dimmed header (`0.75`) and content (`0.18`).
+  - Floating right-click context menus (`12px` radius, `28px` rows, grouped hairlines, right-aligned shortcut hints) for tabs and panes.
+  - Two-column Rex Settings modal (`General` / `Themes` / `Terminal` / `Shortcuts`) with visual `Merino Light`/`Merino Dark` preview tiles and `36×20` pill toggle switches.
   - Built-in themes strictly limited to 1 Dark/Light pair: **Merino Dark** & **Merino Light**.
 - **Default Fonts & Fallback**: **Ghostty** (`src/font/embedded.zig`) + **ELYTerminal** (`assets/fonts/`) + **Winc** (`cpui-render`):
   - Terminal default embeds `JetBrainsMono-{Regular,Bold,Italic,BoldItalic}.ttf` + `SymbolsNerdFontMono-Regular.ttf` via `FontSpec::Bytes`, with `cpui-render` system `fontconfig` CJK fallback and user config override.

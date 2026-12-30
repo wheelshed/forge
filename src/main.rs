@@ -21,7 +21,7 @@ use cpui_render::Renderer;
 
 use crate::config::Config;
 use crate::fonts::build_font_set;
-use crate::render::{RenderState, draw_window};
+use crate::render::{ContextMenu, ContextMenuKind, RenderState, SettingsPage, draw_window};
 use crate::theme::ThemeMode;
 use crate::updater::{CURRENT_VERSION, UpdateState};
 use crate::workspace::Workspace;
@@ -55,11 +55,13 @@ fn main() {
             }
             "--dump-screenshot" => {
                 let Some(out) = args.get(i + 1) else {
-                    eprintln!("用法: forge --dump-screenshot <output.png> [--theme dark|light] [--settings]");
+                    eprintln!("用法: forge --dump-screenshot <output.png> [--theme dark|light] [--settings [general|themes|terminal|shortcuts]] [--menu]");
                     std::process::exit(2);
                 };
                 let mut theme = ThemeMode::Dark;
                 let mut settings = false;
+                let mut settings_page = SettingsPage::Themes;
+                let mut show_menu = false;
                 let mut j = i + 2;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -72,12 +74,28 @@ fn main() {
                                 j += 1;
                             }
                         }
-                        "--settings" => settings = true,
+                        "--settings" => {
+                            settings = true;
+                            if let Some(next) = args.get(j + 1)
+                                && !next.starts_with("--")
+                            {
+                                settings_page = match next.as_str() {
+                                    "general" => SettingsPage::General,
+                                    "terminal" => SettingsPage::Terminal,
+                                    "shortcuts" => SettingsPage::Shortcuts,
+                                    _ => SettingsPage::Themes,
+                                };
+                                j += 1;
+                            }
+                        }
+                        "--menu" => show_menu = true,
                         _ => {}
                     }
                     j += 1;
                 }
-                if let Err(err) = dump_screenshot(PathBuf::from(out), theme, settings) {
+                if let Err(err) =
+                    dump_screenshot(PathBuf::from(out), theme, settings, settings_page, show_menu)
+                {
                     eprintln!("[forge] 截屏失败: {err}");
                     std::process::exit(1);
                 }
@@ -108,7 +126,13 @@ fn print_help() {
     );
 }
 
-fn dump_screenshot(out: PathBuf, mode: ThemeMode, settings_open: bool) -> Result<(), String> {
+fn dump_screenshot(
+    out: PathBuf,
+    mode: ThemeMode,
+    settings_open: bool,
+    settings_page: SettingsPage,
+    show_menu: bool,
+) -> Result<(), String> {
     let config = Config {
         theme: mode,
         ..Config::default()
@@ -116,9 +140,14 @@ fn dump_screenshot(out: PathBuf, mode: ThemeMode, settings_open: bool) -> Result
     let fonts = build_font_set(&config.font_family);
     let theme = mode.palette();
     let ws = Workspace::demo_for_screenshot();
+    let menu = show_menu.then_some(ContextMenu {
+        x: 136.0,
+        y: 88.0,
+        kind: ContextMenuKind::Tab(0),
+    });
 
     let (w, h, scale) = (1120.0, 720.0, 2.0);
-    let mut renderer = Renderer::offscreen_with(w, h, scale, theme.bg, &fonts)
+    let mut renderer = Renderer::offscreen_with(w, h, scale, theme.sidebar, &fonts)
         .map_err(|e| format!("初始化离屏渲染器失败: {e}"))?;
 
     let state = RenderState {
@@ -132,6 +161,8 @@ fn dump_screenshot(out: PathBuf, mode: ThemeMode, settings_open: bool) -> Result
         preedit: "",
         preedit_caret: 0,
         settings_open,
+        settings_page,
+        context_menu: menu.as_ref(),
         window_focused: true,
     };
 

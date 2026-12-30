@@ -72,6 +72,7 @@ Forge 的代码实现、字体方案与界面交互参考了以下项目：
 - [CPUI](https://github.com/DEEIX-AI/cpui)
 - [Winc](https://github.com/DEEIX-AI/Winc)
 - [Rex](https://www.superlogical.com/rex/)
+- [Nex](https://github.com/huacnlee/nex)
 - [ELYTerminal](https://github.com/ELY-Open-Source/ELYTerminal)
 - [Ghostty](https://github.com/ghostty-org/ghostty)
 

@@ -22,7 +22,8 @@ use crate::keys::{encode_key, encode_paste};
 use crate::panes::{Axis, DividerHit, PaneId, Toward};
 use crate::pty::{SpawnGrid, UserEvent};
 use crate::render::{
-    HitAction, HitMap, OUTER_GAP, RenderState, draw_window, grid_dimensions, share_from_pointer,
+    ContextMenu, ContextMenuKind, HitAction, HitMap, OUTER_GAP, RenderState, SettingsPage,
+    draw_window, grid_dimensions, share_from_pointer,
 };
 use crate::updater::{UpdateState, Updater};
 use crate::workspace::{Workspace, default_cwd};
@@ -77,6 +78,8 @@ struct ForgeApp {
     preedit: String,
     preedit_caret: usize,
     settings_open: bool,
+    settings_page: SettingsPage,
+    context_menu: Option<ContextMenu>,
     window_focused: bool,
     cursor_visible: bool,
     next_blink: Option<Instant>,
@@ -106,6 +109,8 @@ impl ForgeApp {
             preedit: String::new(),
             preedit_caret: 0,
             settings_open: false,
+            settings_page: SettingsPage::General,
+            context_menu: None,
             window_focused: true,
             cursor_visible: true,
             next_blink: None,
@@ -281,12 +286,13 @@ impl ForgeApp {
         self.config.theme = mode;
         let _ = self.config.save();
         if let Some(r) = self.renderer.as_mut() {
-            r.set_background(mode.palette().bg);
+            r.set_background(mode.palette().sidebar);
         }
         self.request_redraw();
     }
 
     fn handle_action(&mut self, action: HitAction, event_loop: &ActiveEventLoop) {
+        self.context_menu = None;
         match action {
             HitAction::ToggleSidebar => {
                 self.config.sidebar_visible = !self.config.sidebar_visible;
@@ -307,6 +313,14 @@ impl ForgeApp {
                     return;
                 }
                 self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::MoveTabUp(idx) => {
+                self.workspace.move_tab(idx, -1);
+                self.request_redraw();
+            }
+            HitAction::MoveTabDown(idx) => {
+                self.workspace.move_tab(idx, 1);
                 self.request_redraw();
             }
             HitAction::ToggleTheme => self.set_theme(self.config.theme.toggle()),
@@ -337,11 +351,31 @@ impl ForgeApp {
                 self.need_resize_sync = true;
                 self.request_redraw();
             }
+            HitAction::PaneCopy(id) => {
+                self.workspace.focus_pane(id);
+                self.copy_selection();
+                self.request_redraw();
+            }
+            HitAction::PanePaste(id) => {
+                self.workspace.focus_pane(id);
+                self.paste_clipboard();
+            }
+            HitAction::PaneClear(id) => {
+                self.workspace.clear_pane(id);
+                self.request_redraw();
+            }
+            HitAction::ContextDismiss => {
+                self.request_redraw();
+            }
             HitAction::SettingsClose => {
                 self.settings_open = false;
                 self.request_redraw();
             }
             HitAction::SettingsNoop => {}
+            HitAction::SettingsNav(page) => {
+                self.settings_page = page;
+                self.request_redraw();
+            }
             HitAction::SettingsTheme(mode) => self.set_theme(mode),
             HitAction::SettingsFontSmaller => self.adjust_font_size(-1.0),
             HitAction::SettingsFontLarger => self.adjust_font_size(1.0),
@@ -349,6 +383,12 @@ impl ForgeApp {
                 self.config.cursor_blink = !self.config.cursor_blink;
                 let _ = self.config.save();
                 self.reset_blink();
+                self.request_redraw();
+            }
+            HitAction::SettingsToggleSidebarDefault => {
+                self.config.sidebar_visible = !self.config.sidebar_visible;
+                let _ = self.config.save();
+                self.need_resize_sync = true;
                 self.request_redraw();
             }
             HitAction::SettingsUpdateMode(mode) => {
@@ -400,6 +440,15 @@ impl ForgeApp {
         let shift = mods.shift_key();
         let alt = mods.alt_key();
         let cmd = mods.super_key();
+
+        if self.context_menu.is_some() {
+            if event.logical_key == Key::Named(NamedKey::Escape) {
+                self.context_menu = None;
+                self.request_redraw();
+                return true;
+            }
+            self.context_menu = None;
+        }
 
         if self.settings_open {
             if event.logical_key == Key::Named(NamedKey::Escape) {
@@ -638,6 +687,8 @@ impl ForgeApp {
             preedit: &self.preedit,
             preedit_caret: self.preedit_caret,
             settings_open: self.settings_open,
+            settings_page: self.settings_page,
+            context_menu: self.context_menu.as_ref(),
             window_focused: self.window_focused,
         };
         let mut hits = HitMap::default();
@@ -686,7 +737,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         window.set_ime_allowed(true);
 
         let fonts = build_font_set(&self.config.font_family);
-        let bg = self.config.theme.palette().bg;
+        let bg = self.config.theme.palette().sidebar;
         let renderer = match Renderer::new(window.clone(), bg, &fonts) {
             Ok(r) => r,
             Err(err) => {
@@ -921,7 +972,30 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             self.selecting_pane = None;
                         }
                     }
+                } else if button == MouseButton::Right && state == ElementState::Pressed {
+                    if self.settings_open {
+                        return;
+                    }
+                    if let Some(tab_idx) = self.hits.tab_at(x, y) {
+                        self.context_menu = Some(ContextMenu {
+                            x,
+                            y,
+                            kind: ContextMenuKind::Tab(tab_idx),
+                        });
+                        self.request_redraw();
+                    } else if let Some((pane_id, _)) = self.hits.pane_grid_at(x, y) {
+                        self.workspace.focus_pane(pane_id);
+                        self.context_menu = Some(ContextMenu {
+                            x,
+                            y,
+                            kind: ContextMenuKind::Pane(pane_id),
+                        });
+                        self.request_redraw();
+                    } else if self.context_menu.take().is_some() {
+                        self.request_redraw();
+                    }
                 } else if button == MouseButton::Middle && state == ElementState::Pressed {
+                    self.context_menu = None;
                     self.paste_clipboard();
                 }
             }

@@ -171,6 +171,30 @@ impl Workspace {
         }
     }
 
+    pub fn move_tab(&mut self, idx: usize, delta: isize) {
+        let len = self.tabs.len();
+        if idx >= len {
+            return;
+        }
+        let target = idx as isize + delta;
+        if target < 0 || target as usize >= len {
+            return;
+        }
+        let target = target as usize;
+        self.tabs.swap(idx, target);
+        if self.active_tab == idx {
+            self.active_tab = target;
+        } else if self.active_tab == target {
+            self.active_tab = idx;
+        }
+    }
+
+    pub fn clear_pane(&self, pane_id: PaneId) {
+        if let Some(pane) = self.panes.get(&pane_id) {
+            pane.write_bytes(b"\x1b[2J\x1b[H".to_vec());
+        }
+    }
+
     pub fn focus_pane(&mut self, pane_id: PaneId) {
         if let Some(tab) = self.active_tab_mut()
             && tab.layout.order().contains(&pane_id)
