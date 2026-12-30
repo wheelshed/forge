@@ -13,7 +13,7 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
+use winit::window::{CursorIcon, Icon as WindowIcon, Window, WindowAttributes, WindowId};
 
 use crate::config::{Config, UpdateMode};
 use crate::fonts::build_font_set;
@@ -28,6 +28,26 @@ use crate::updater::{UpdateState, Updater};
 use crate::workspace::{Workspace, default_cwd};
 
 const BLINK_INTERVAL: Duration = Duration::from_millis(750);
+const ICON_PNG: &[u8] = include_bytes!("../assets/forge-64.png");
+
+fn load_window_icon() -> Option<WindowIcon> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => bytes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        _ => return None,
+    };
+    WindowIcon::from_rgba(rgba, info.width, info.height).ok()
+}
 
 pub fn run() -> Result<(), String> {
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -647,6 +667,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         #[allow(unused_mut)]
         let mut attrs = WindowAttributes::default()
             .with_title("Forge")
+            .with_window_icon(load_window_icon())
             .with_inner_size(LogicalSize::new(1120.0, 740.0))
             .with_min_inner_size(LogicalSize::new(480.0, 320.0));
         #[cfg(all(unix, not(target_os = "macos")))]
