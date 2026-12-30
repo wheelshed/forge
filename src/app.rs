@@ -644,10 +644,16 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         if self.window.is_some() {
             return;
         }
-        let attrs = WindowAttributes::default()
+        #[allow(unused_mut)]
+        let mut attrs = WindowAttributes::default()
             .with_title("Forge")
             .with_inner_size(LogicalSize::new(1120.0, 740.0))
             .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = attrs.with_name("io.github.wheelshed.forge", "forge");
+        }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(err) => {

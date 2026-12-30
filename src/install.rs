@@ -6,8 +6,8 @@ use std::path::Path;
 
 const DESKTOP_ID: &str = "io.github.wheelshed.forge.desktop";
 const ICON_NAME: &str = "io.github.wheelshed.forge";
-const DESKTOP_TEMPLATE: &str = include_str!("../packaging/io.github.wheelshed.forge.desktop");
-const ICON_SVG: &str = include_str!("../assets/icons/io.github.wheelshed.forge.svg");
+const DESKTOP_TEMPLATE: &str = include_str!("../assets/forge.desktop");
+const ICON_SVG: &str = include_str!("../assets/forge.svg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
@@ -59,7 +59,7 @@ pub fn run_install() -> Result<(), String> {
 
     let desktop_path = apps_dir.join(DESKTOP_ID);
     let icon_path = icons_dir.join(format!("{ICON_NAME}.svg"));
-    let desktop = DESKTOP_TEMPLATE.replace("Exec=forge", &format!("Exec={}", target_bin.display()));
+    let desktop = DESKTOP_TEMPLATE.replace("Exec=/usr/bin/forge", &format!("Exec={}", target_bin.display()));
     fs::write(&desktop_path, desktop).map_err(|e| format!("写入 .desktop 失败: {e}"))?;
     fs::write(&icon_path, ICON_SVG).map_err(|e| format!("写入图标失败: {e}"))?;
 

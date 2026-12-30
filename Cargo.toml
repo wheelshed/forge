@@ -3,8 +3,8 @@ name = "forge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
-license = "MIT"
-description = "Minimal pure-CPU-rendered terminal emulator with Rex-inspired split cards and Fcitx IME support."
+license = "Apache-2.0"
+description = "更轻、更快的 Linux 桌面终端，基于 CPUI 纯 CPU 渲染"
 repository = "https://github.com/wheelshed/forge"
 
 [dependencies]
@@ -26,6 +26,6 @@ x11rb = { version = "0.13", default-features = false }
 zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }
 
 [profile.release]
-lto = "thin"
+lto = true
 codegen-units = 1
 strip = true

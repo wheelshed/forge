@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#181c23" stroke="#323846" stroke-width="3"/>
+  <g transform="translate(64 64) scale(0.86) translate(-64 -64)">
+    <!-- Upper lit chevron / forged horn facet -->
+    <polygon points="20,26 42,26 74,62 52,62" fill="#f8fafc"/>
+    <!-- Lower shaded chevron / anvil base facet -->
+    <polygon points="52,62 74,62 42,102 20,102" fill="#cbd5e1"/>
+    <!-- Glowing forge-ember terminal cursor / struck ingot -->
+    <polygon points="72,82 108,82 102,102 66,102" fill="#f97316"/>
+  </g>
+</svg>

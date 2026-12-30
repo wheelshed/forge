@@ -5,23 +5,22 @@ version: "${VERSION}"
 release: "1"
 section: utils
 priority: optional
-maintainer: "wheelshed <https://github.com/wheelshed/forge>"
-description: "Minimal pure-CPU-rendered terminal emulator with Rex-inspired UI and Fcitx IME support."
+maintainer: "WheelShed <mancuoj@gmail.com>"
+description: |
+  更轻、更快的 Linux 桌面终端，基于 CPUI 纯 CPU 渲染
 homepage: "https://github.com/wheelshed/forge"
-license: "MIT"
+license: Apache-2.0
 
 contents:
   - src: target/x86_64-unknown-linux-gnu/release/forge
     dst: /usr/bin/forge
     file_info:
       mode: 0755
-
-  - src: packaging/io.github.wheelshed.forge.desktop
+  - src: assets/forge.desktop
     dst: /usr/share/applications/io.github.wheelshed.forge.desktop
     file_info:
       mode: 0644
-
-  - src: assets/icons/io.github.wheelshed.forge.svg
+  - src: assets/forge.svg
     dst: /usr/share/icons/hicolor/scalable/apps/io.github.wheelshed.forge.svg
     file_info:
       mode: 0644

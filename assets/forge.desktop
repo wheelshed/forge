@@ -1,11 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Forge
-GenericName=Terminal Emulator
-Comment=Minimal pure-CPU-rendered terminal emulator
-Exec=forge
+GenericName=终端模拟器
+Comment=更轻、更快的 Linux 桌面终端
+Exec=/usr/bin/forge
 Icon=io.github.wheelshed.forge
 Terminal=false
 Categories=System;TerminalEmulator;Utility;
 Keywords=terminal;shell;prompt;command;forge;
-StartupWMClass=forge
+StartupNotify=false
+StartupWMClass=io.github.wheelshed.forge
