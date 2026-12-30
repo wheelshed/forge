@@ -26,6 +26,50 @@ pub const CARD_RADIUS: f32 = 8.0;
 pub const PANE_HEADER_H: f32 = 32.0;
 pub const TOP_BAR_H: f32 = 42.0;
 
+/// Fixed 4-tier UI typography scale (`huacnlee/nex` `src/ui/tokens.ts`).
+/// No ad-hoc fractional font sizes anywhere in UI chrome.
+const TYPE_CAPTION: f32 = 11.0; // footnotes, subtitles, tile captions, group headers, scroll badge
+const TYPE_LABEL: f32 = 12.0;   // section headings, buttons, segmented controls, mono keycaps/paths
+const TYPE_BODY: f32 = 13.0;    // form row labels, sidebar tabs, nav items, pane titles, menu items
+const TYPE_TITLE: f32 = 15.0;   // settings page heading, theme preview `Aa`
+
+/// Unified Settings form rhythm (`huacnlee/nex` `tokens.ts`: `formRow = 40`, two-line = `52`).
+const FORM_ROW_H: f32 = 40.0;
+const FORM_ROW_TALL_H: f32 = 52.0;
+
+/// Optical vertical baseline inside `rect` computed from real font metrics (`ascent` / `descent`),
+/// keeping mixed CJK + Latin text centered across macOS PingFang and Linux Source Han Sans.
+fn text_baseline_in(frame: &Frame<'_>, font: Font, rect: Rect) -> f32 {
+    let m = frame.metrics(font);
+    (rect.y + (rect.h + m.ascent - m.descent) * 0.5).round()
+}
+
+/// Box-sizing `border-box` rounded stroke: insets by half stroke width and expands clip by 1px
+/// so straight edges and rounded corners always render at full, uniform `width` without clipping.
+fn stroke_rounded_clean(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    color: Color,
+) {
+    let half = width * 0.5;
+    let inset = Rect::new(
+        rect.x + half,
+        rect.y + half,
+        (rect.w - width).max(0.0),
+        (rect.h - width).max(0.0),
+    );
+    let clip = Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0);
+    frame.stroke_rounded(
+        inset,
+        (radius - half).max(0.0),
+        StrokeStyle::new(width),
+        color,
+        clip,
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
     #[default]
@@ -282,12 +326,13 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
 
     // Subtle host/session header (`NAME_HEIGHT = 28` in `Sidebar.tsx`).
     let session_y = rect.y + top_h + 2.0;
-    let sec_font = Font::ui(11.5);
+    let sec_font = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
+    let host_row = Rect::new(rect.x + 12.0, session_y, rect.w - 24.0, 22.0);
     let host_icon_r = Rect::new(rect.x + 12.0, session_y + 4.0, 14.0, 14.0);
     draw_icon(frame, Icon::Laptop, host_icon_r, t.text_tertiary);
     frame.text(
-        sec_font.weight(FontWeight::MEDIUM),
-        (rect.x + 31.0, session_y + 15.0),
+        sec_font,
+        (rect.x + 31.0, text_baseline_in(frame, sec_font, host_row)),
         "Local",
         t.text_secondary,
         rect,
@@ -302,7 +347,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         rect.w,
         (rect.h - list_top - footer_h).max(0.0),
     );
-    let ui_13 = Font::ui(13.0);
+    let ui_13 = Font::ui(TYPE_BODY);
 
     frame.within(list_clip, |frame| {
         let mut y = list_top;
@@ -342,7 +387,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
             } else {
                 t.text_secondary
             };
-            let baseline = row.y + 19.5;
+            let baseline = text_baseline_in(frame, title_font, row);
             frame.text(title_font, (text_left, baseline), &title, title_col, text_clip);
             let tw = frame.measure(title_font, &title);
             let cwd_x = text_left + tw + 6.0;
@@ -405,11 +450,11 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
     if let Some((label, color)) = update_badge {
         let badge_r = Rect::new(rect.x + 42.0, foot_y + 9.0, rect.w - 84.0, 22.0);
         frame.rounded(badge_r, 11.0, t.accent_dim);
-        let f = Font::ui(11.0).weight(FontWeight::MEDIUM);
+        let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
         let w = frame.measure(f, label);
         frame.text(
             f,
-            (badge_r.x + (badge_r.w - w) * 0.5, badge_r.y + 15.0),
+            (badge_r.x + (badge_r.w - w) * 0.5, text_baseline_in(frame, f, badge_r)),
             label,
             color,
             badge_r,
@@ -440,7 +485,7 @@ fn draw_collapsed_topbar(
 
     let mut x = 44.0;
     let right_reserved = 104.0;
-    let ui_13 = Font::ui(13.0);
+    let ui_13 = Font::ui(TYPE_BODY);
     let hovered_idx = state.hover_pos.and_then(|(hx, hy)| {
         let mut cx = 44.0;
         for (i, tab) in state.workspace.tabs.iter().enumerate() {
@@ -549,14 +594,14 @@ fn draw_collapsed_topbar(
 }
 
 /// Rex's layered selected tab capsule (`selectedGlass()` in `tokens.ts`).
-fn draw_selected_pill(frame: &mut Frame<'_>, rect: Rect, t: &Theme, clip: Rect) {
+fn draw_selected_pill(frame: &mut Frame<'_>, rect: Rect, t: &Theme, _clip: Rect) {
     let r = rect.h * 0.5;
     if t.is_dark {
         frame.rounded(rect, r, rgba(255, 255, 255, 26));
-        frame.stroke_rounded(rect, r, StrokeStyle::new(1.0), rgba(255, 255, 255, 44), clip);
+        stroke_rounded_clean(frame, rect, r, 1.0, rgba(255, 255, 255, 44));
     } else {
         frame.rounded(rect, r, rgb(255, 255, 255));
-        frame.stroke_rounded(rect, r, StrokeStyle::new(1.0), rgba(0, 0, 0, 22), clip);
+        stroke_rounded_clean(frame, rect, r, 1.0, rgba(0, 0, 0, 22));
     }
 }
 
@@ -573,7 +618,7 @@ fn draw_terminal_badge(frame: &mut Frame<'_>, rect: Rect, t: &Theme) {
         rgba(0, 0, 0, 35)
     };
     frame.rounded(rect, 5.0, tile_bg);
-    frame.stroke_rounded(rect, 5.0, StrokeStyle::new(1.0), tile_rim, rect);
+    stroke_rounded_clean(frame, rect, 5.0, 1.0, tile_rim);
     draw_icon(frame, Icon::Terminal, rect, rgb(63, 185, 80));
 }
 
@@ -621,7 +666,7 @@ fn draw_pane_card(
 
     // Rounded Rex card — header and terminal share ONE seamless surface (NO divider rule!).
     frame.rounded(card, CARD_RADIUS, card_bg);
-    frame.stroke_rounded(card, CARD_RADIUS, StrokeStyle::new(1.0), rim_col, card);
+    stroke_rounded_clean(frame, card, CARD_RADIUS, 1.0, rim_col);
 
     // Pane header (`32px`, `Panes.tsx:24`).
     let header = Rect::new(card.x, card.y, card.w, PANE_HEADER_H);
@@ -647,12 +692,12 @@ fn draw_pane_card(
         (header.w - 31.0 - controls_w).max(20.0),
         header.h,
     );
-    let title_font = Font::ui(13.0).weight(FontWeight::MEDIUM);
-    let cwd_font = Font::ui(13.0);
+    let title_font = Font::ui(TYPE_BODY).weight(FontWeight::MEDIUM);
+    let cwd_font = Font::ui(TYPE_BODY);
     let title = pane.display_title();
     let cwd = pane.display_cwd();
     let title_w = frame.measure(title_font, title);
-    let baseline = header.y + 20.5;
+    let baseline = text_baseline_in(frame, title_font, header);
     frame.text(title_font, (text_left, baseline), title, title_col, text_clip);
     frame.text(
         cwd_font,
@@ -984,14 +1029,14 @@ fn draw_terminal_grid(
 
         if display_offset > 0 {
             let msg = format!("↑ {display_offset}");
-            let f = Font::ui(11.0).weight(FontWeight::MEDIUM);
+            let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
             let w = frame.measure(f, &msg) + 14.0;
             let pill = Rect::new(grid.x + grid.w - w - 4.0, grid.y + 4.0, w, 20.0);
             frame.rounded(pill, 10.0, t.raised);
-            frame.stroke_rounded(pill, 10.0, StrokeStyle::new(1.0), t.border, grid);
+            stroke_rounded_clean(frame, pill, 10.0, 1.0, t.border);
             frame.text(
                 f,
-                (pill.x + 7.0, pill.y + 14.0),
+                (pill.x + 7.0, text_baseline_in(frame, f, pill)),
                 &msg,
                 t.text_secondary,
                 pill,
@@ -1150,11 +1195,11 @@ fn draw_context_menu(
         rgba(0, 0, 0, 32)
     };
     frame.rounded(panel, 12.0, panel_bg);
-    frame.stroke_rounded(panel, 12.0, StrokeStyle::new(1.0), panel_rim, bounds);
+    stroke_rounded_clean(frame, panel, 12.0, 1.0, panel_rim);
     hits.items.push((panel, HitAction::SettingsNoop));
 
-    let label_f = Font::ui(13.0);
-    let key_f = Font::ui(11.5);
+    let label_f = Font::ui(TYPE_BODY);
+    let key_f = Font::ui(TYPE_CAPTION);
     let mut y = panel.y + pad;
     for entry in entries {
         match entry {
@@ -1184,7 +1229,7 @@ fn draw_context_menu(
                     frame.rounded(r, 6.0, hover_bg);
                 }
                 let text_col = if disabled { t.text_tertiary } else { t.text };
-                let baseline = r.y + 18.5;
+                let baseline = text_baseline_in(frame, label_f, r);
                 frame.text(label_f, (r.x + 10.0, baseline), label, text_col, r);
                 if !shortcut.is_empty() {
                     let sw = frame.measure(key_f, shortcut);
@@ -1250,10 +1295,12 @@ fn draw_settings_modal(
     frame.rect_clipped(nav_rect, [14.0, 0.0, 0.0, 14.0], nav_bg, modal);
     frame.rect(Rect::new(modal.x + nav_w, modal.y, 1.0, modal.h), t.border);
 
-    let nav_title_f = Font::ui(13.0).weight(FontWeight::SEMIBOLD);
+    let header_h = 48.0;
+    let nav_header = Rect::new(nav_rect.x + 16.0, nav_rect.y, nav_w - 32.0, header_h);
+    let nav_title_f = Font::ui(TYPE_BODY).weight(FontWeight::SEMIBOLD);
     frame.text(
         nav_title_f,
-        (nav_rect.x + 16.0, nav_rect.y + 30.0),
+        (nav_header.x, text_baseline_in(frame, nav_title_f, nav_header)),
         "设置",
         t.text_secondary,
         nav_rect,
@@ -1266,15 +1313,15 @@ fn draw_settings_modal(
         (SettingsPage::Shortcuts, "快捷键", Icon::Command, rgb(188, 140, 255)),
     ];
 
-    let mut ny = nav_rect.y + 52.0;
-    let nav_f = Font::ui(13.0);
+    let mut ny = nav_rect.y + header_h + 2.0;
+    let nav_f = Font::ui(TYPE_BODY);
     for &(page, label, icon, tone) in nav_items {
         let row = Rect::new(nav_rect.x + 10.0, ny, nav_w - 20.0, 32.0);
         let selected = state.settings_page == page;
         let hovered = is_hovered(state.hover_pos, row);
         if selected {
             frame.rounded(row, 8.0, t.selected);
-            frame.stroke_rounded(row, 8.0, StrokeStyle::new(1.0), t.border, nav_rect);
+            stroke_rounded_clean(frame, row, 8.0, 1.0, t.border);
         } else if hovered {
             frame.rounded(row, 8.0, t.hover);
         }
@@ -1291,7 +1338,7 @@ fn draw_settings_modal(
         };
         frame.text(
             f,
-            (row.x + 34.0, row.y + 20.5),
+            (row.x + 34.0, text_baseline_in(frame, f, row)),
             label,
             if selected { t.text } else { t.text_secondary },
             row,
@@ -1301,7 +1348,7 @@ fn draw_settings_modal(
     }
 
     // Bottom version footnote inside nav rail.
-    let foot_f = Font::ui(11.0);
+    let foot_f = Font::ui(TYPE_CAPTION);
     let ver_note = format!("Forge v{CURRENT_VERSION}");
     frame.text(
         foot_f,
@@ -1319,14 +1366,16 @@ fn draw_settings_modal(
         SettingsPage::Terminal => "终端",
         SettingsPage::Shortcuts => "快捷键",
     };
+    let content_header = Rect::new(content.x + 24.0, content.y, content.w - 64.0, header_h);
+    let title_f = Font::ui(TYPE_TITLE).weight(FontWeight::BOLD);
     frame.text(
-        Font::ui(15.0).weight(FontWeight::BOLD),
-        (content.x + 24.0, content.y + 32.0),
+        title_f,
+        (content_header.x, text_baseline_in(frame, title_f, content_header)),
         page_title,
         t.text,
         content,
     );
-    let close_r = Rect::new(content.x + content.w - 38.0, content.y + 13.0, 26.0, 26.0);
+    let close_r = Rect::new(content.x + content.w - 38.0, content.y + 11.0, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -1339,9 +1388,9 @@ fn draw_settings_modal(
 
     let body = Rect::new(
         content.x + 24.0,
-        content.y + 54.0,
+        content.y + header_h + 4.0,
         content.w - 48.0,
-        content.h - 70.0,
+        content.h - header_h - 20.0,
     );
 
     match state.settings_page {
@@ -1352,13 +1401,13 @@ fn draw_settings_modal(
     }
 
     // Outer modal rim drawn last so it crisply frames both columns.
-    frame.stroke_rounded(modal, 14.0, StrokeStyle::new(1.0), modal_rim, bounds);
+    stroke_rounded_clean(frame, modal, 14.0, 1.0, modal_rim);
 }
 
 fn draw_settings_card(frame: &mut Frame<'_>, rect: Rect, t: &Theme) {
     let bg = if t.is_dark { rgb(24, 27, 33) } else { rgb(255, 255, 255) };
     frame.rounded(rect, 10.0, bg);
-    frame.stroke_rounded(rect, 10.0, StrokeStyle::new(1.0), t.border, rect);
+    stroke_rounded_clean(frame, rect, 10.0, 1.0, t.border);
 }
 
 fn draw_settings_general(
@@ -1368,18 +1417,25 @@ fn draw_settings_general(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(12.0).weight(FontWeight::SEMIBOLD);
-    let label_f = Font::ui(13.0);
-    let sub_f = Font::ui(11.5);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let label_f = Font::ui(TYPE_BODY);
+    let label_strong = Font::ui(TYPE_BODY).weight(FontWeight::SEMIBOLD);
+    let sub_f = Font::ui(TYPE_CAPTION);
 
-    // Section 1: Updates card
-    frame.text(sec_f, (body.x + 2.0, body.y + 12.0), "软件更新", t.text_secondary, body);
-    let card1 = Rect::new(body.x, body.y + 22.0, body.w, 100.0);
+    // Section 1: Updates card (modeled after `huacnlee/nex` `GeneralPage.tsx`)
+    frame.text(sec_f, (body.x + 2.0, body.y + 12.0), "软件更新", t.text, body);
+    let card1 = Rect::new(body.x, body.y + 22.0, body.w, FORM_ROW_TALL_H * 2.0);
     draw_settings_card(frame, card1, t);
 
-    // Row 1: Version + Check/Download/Restart button
-    let r1 = Rect::new(card1.x, card1.y, card1.w, 50.0);
-    frame.text(label_f, (r1.x + 14.0, r1.y + 23.0), &format!("Forge v{CURRENT_VERSION}"), t.text, r1);
+    // Row 1: Version + status + Check/Download/Restart button
+    let r1 = Rect::new(card1.x, card1.y, card1.w, FORM_ROW_TALL_H);
+    frame.text(
+        label_strong,
+        (r1.x + 14.0, r1.y + 22.0),
+        &format!("Forge v{CURRENT_VERSION}"),
+        t.text,
+        r1,
+    );
     let status_sub = match state.update_state {
         UpdateState::Idle => "从 GitHub Releases 检查更新",
         UpdateState::Checking => "正在连接 GitHub…",
@@ -1404,62 +1460,71 @@ fn draw_settings_general(
         UpdateState::ReadyToRestart(v) => (format!("重启 v{v}"), true),
         UpdateState::Error(_) => ("重试".to_string(), false),
     };
-    let bw = (frame.measure(Font::ui(12.0), &btn_label) + 22.0).clamp(76.0, 140.0);
-    let btn_r = Rect::new(r1.x + r1.w - bw - 14.0, r1.y + 12.0, bw, 26.0);
+    let btn_f = Font::ui(TYPE_LABEL);
+    let bw = (frame.measure(btn_f, &btn_label) + 24.0).clamp(76.0, 140.0);
+    let btn_r = Rect::new(r1.x + r1.w - bw - 14.0, r1.y + (r1.h - 26.0) * 0.5, bw, 26.0);
     draw_action_pill(frame, state, btn_r, &btn_label, btn_accent, hits, HitAction::SettingsUpdateAction);
 
     // Inset hairline divider
-    frame.rect(Rect::new(card1.x + 14.0, card1.y + 50.0, card1.w - 28.0, 1.0), t.border);
+    frame.rect(Rect::new(card1.x + 14.0, card1.y + FORM_ROW_TALL_H, card1.w - 28.0, 1.0), t.border);
 
-    // Row 2: Update mode segmented capsule
-    let r2 = Rect::new(card1.x, card1.y + 50.0, card1.w, 50.0);
-    frame.text(label_f, (r2.x + 14.0, r2.y + 29.0), "更新策略", t.text, r2);
-    let seg_r = Rect::new(r2.x + r2.w - 166.0, r2.y + 11.0, 152.0, 28.0);
-    draw_segmented_pair(
-        frame,
-        state,
-        seg_r,
-        "手动确认",
-        if state.supports_silent_auto { "自动静默" } else { "RPM 手动" },
-        state.config.update_mode == UpdateMode::Prompt || !state.supports_silent_auto,
-        hits,
-        HitAction::SettingsUpdateMode(UpdateMode::Prompt),
-        HitAction::SettingsUpdateMode(UpdateMode::Auto),
-    );
-
-    // Section 2: Interface & Config card
-    let y2 = card1.y + card1.h + 20.0;
-    frame.text(sec_f, (body.x + 2.0, y2 + 12.0), "窗口与配置", t.text_secondary, body);
-    let card2 = Rect::new(body.x, y2 + 22.0, body.w, 168.0);
-    draw_settings_card(frame, card2, t);
-
-    let r3 = Rect::new(card2.x, card2.y, card2.w, 42.0);
-    frame.text(label_f, (r3.x + 14.0, r3.y + 25.5), "显示左侧垂直标签栏", t.text, r3);
+    // Row 2: Auto-update toggle (`GeneralPage.tsx` Switch instead of clunky double pill)
+    let r2 = Rect::new(card1.x, card1.y + FORM_ROW_TALL_H, card1.w, FORM_ROW_TALL_H);
+    let auto_on = state.config.update_mode == UpdateMode::Auto && state.supports_silent_auto;
+    let next_mode = if auto_on {
+        UpdateMode::Prompt
+    } else {
+        UpdateMode::Auto
+    };
+    frame.text(label_f, (r2.x + 14.0, r2.y + 22.0), "自动静默更新", t.text, r2);
+    let auto_sub = if state.supports_silent_auto {
+        "检测到新版本时后台自动下载，关闭则手动确认"
+    } else {
+        "RPM 安装由系统包管理器负责更新"
+    };
+    frame.text(sub_f, (r2.x + 14.0, r2.y + 39.0), auto_sub, t.text_tertiary, r2);
     draw_toggle_switch(
         frame,
-        Rect::new(r3.x + r3.w - 50.0, r3.y + 11.0, 36.0, 20.0),
+        Rect::new(r2.x + r2.w - 50.0, r2.y + (r2.h - 20.0) * 0.5, 36.0, 20.0),
+        auto_on,
+        t,
+        hits,
+        HitAction::SettingsUpdateMode(next_mode),
+    );
+
+    // Section 2: Interface & Config card (uniform `FORM_ROW_H = 40px`)
+    let y2 = card1.y + card1.h + 18.0;
+    frame.text(sec_f, (body.x + 2.0, y2 + 12.0), "窗口与配置", t.text, body);
+    let card2 = Rect::new(body.x, y2 + 22.0, body.w, FORM_ROW_H * 4.0);
+    draw_settings_card(frame, card2, t);
+
+    let r3 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_H);
+    frame.text(label_f, (r3.x + 14.0, text_baseline_in(frame, label_f, r3)), "显示左侧垂直标签栏", t.text, r3);
+    draw_toggle_switch(
+        frame,
+        Rect::new(r3.x + r3.w - 50.0, r3.y + (r3.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.sidebar_visible,
         t,
         hits,
         HitAction::SettingsToggleSidebarDefault,
     );
-    frame.rect(Rect::new(card2.x + 14.0, card2.y + 42.0, card2.w - 28.0, 1.0), t.border);
+    frame.rect(Rect::new(card2.x + 14.0, card2.y + FORM_ROW_H, card2.w - 28.0, 1.0), t.border);
 
-    let r4 = Rect::new(card2.x, card2.y + 42.0, card2.w, 42.0);
-    frame.text(label_f, (r4.x + 14.0, r4.y + 25.5), "非激活分屏自动柔暗", t.text, r4);
+    let r4 = Rect::new(card2.x, card2.y + FORM_ROW_H, card2.w, FORM_ROW_H);
+    frame.text(label_f, (r4.x + 14.0, text_baseline_in(frame, label_f, r4)), "非激活分屏自动柔暗", t.text, r4);
     draw_toggle_switch(
         frame,
-        Rect::new(r4.x + r4.w - 50.0, r4.y + 11.0, 36.0, 20.0),
+        Rect::new(r4.x + r4.w - 50.0, r4.y + (r4.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.fade_inactive,
         t,
         hits,
         HitAction::SettingsToggleFadeInactive,
     );
-    frame.rect(Rect::new(card2.x + 14.0, card2.y + 84.0, card2.w - 28.0, 1.0), t.border);
+    frame.rect(Rect::new(card2.x + 14.0, card2.y + FORM_ROW_H * 2.0, card2.w - 28.0, 1.0), t.border);
 
-    let r5 = Rect::new(card2.x, card2.y + 84.0, card2.w, 42.0);
-    frame.text(label_f, (r5.x + 14.0, r5.y + 25.5), "终端内边距", t.text, r5);
-    let pad_seg = Rect::new(r5.x + r5.w - 194.0, r5.y + 7.0, 180.0, 28.0);
+    let r5 = Rect::new(card2.x, card2.y + FORM_ROW_H * 2.0, card2.w, FORM_ROW_H);
+    frame.text(label_f, (r5.x + 14.0, text_baseline_in(frame, label_f, r5)), "终端内边距", t.text, r5);
+    let pad_seg = Rect::new(r5.x + r5.w - 194.0, r5.y + (r5.h - 26.0) * 0.5, 180.0, 26.0);
     draw_segmented_three(
         frame,
         state,
@@ -1471,15 +1536,16 @@ fn draw_settings_general(
         ],
         hits,
     );
-    frame.rect(Rect::new(card2.x + 14.0, card2.y + 126.0, card2.w - 28.0, 1.0), t.border);
+    frame.rect(Rect::new(card2.x + 14.0, card2.y + FORM_ROW_H * 3.0, card2.w - 28.0, 1.0), t.border);
 
-    let r6 = Rect::new(card2.x, card2.y + 126.0, card2.w, 42.0);
-    frame.text(label_f, (r6.x + 14.0, r6.y + 25.5), "配置文件", t.text, r6);
+    let r6 = Rect::new(card2.x, card2.y + FORM_ROW_H * 3.0, card2.w, FORM_ROW_H);
+    frame.text(label_f, (r6.x + 14.0, text_baseline_in(frame, label_f, r6)), "配置文件", t.text, r6);
     let path_txt = "~/.config/forge/config.toml";
-    let pw = frame.measure(Font::mono(11.5), path_txt);
+    let mono_f = Font::mono(TYPE_LABEL);
+    let pw = frame.measure(mono_f, path_txt);
     frame.text(
-        Font::mono(11.5),
-        (r6.x + r6.w - 14.0 - pw, r6.y + 25.0),
+        mono_f,
+        (r6.x + r6.w - 14.0 - pw, text_baseline_in(frame, mono_f, r6)),
         path_txt,
         t.text_tertiary,
         r6,
@@ -1495,21 +1561,27 @@ fn draw_settings_themes(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(12.0).weight(FontWeight::SEMIBOLD);
-    let label_f = Font::ui(13.0);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let sec_sub_f = Font::ui(TYPE_LABEL);
+    let label_f = Font::ui(TYPE_BODY);
     let effective_dark = state.config.theme.is_dark(state.system_dark);
 
     // 1. Appearance 3-way mode card (System / Light / Dark)
-    let mode_card = Rect::new(body.x, body.y, body.w, 46.0);
+    let mode_card = Rect::new(body.x, body.y, body.w, FORM_ROW_H + 4.0);
     draw_settings_card(frame, mode_card, t);
     frame.text(
         label_f,
-        (mode_card.x + 14.0, mode_card.y + 27.5),
+        (mode_card.x + 14.0, text_baseline_in(frame, label_f, mode_card)),
         "外观模式",
         t.text,
         mode_card,
     );
-    let seg_r = Rect::new(mode_card.x + mode_card.w - 228.0, mode_card.y + 9.0, 214.0, 28.0);
+    let seg_r = Rect::new(
+        mode_card.x + mode_card.w - 228.0,
+        mode_card.y + (mode_card.h - 26.0) * 0.5,
+        214.0,
+        26.0,
+    );
     draw_segmented_triple(
         frame,
         state,
@@ -1523,15 +1595,14 @@ fn draw_settings_themes(
         hits,
     );
 
-    // 2. Light themes row (4 Rex themes)
-    let light_y = mode_card.y + mode_card.h + 18.0;
-    let light_header = if !effective_dark {
-        "浅色主题 — 当前生效"
-    } else {
-        "浅色主题"
-    };
-    frame.text(sec_f, (body.x + 2.0, light_y + 11.0), light_header, t.text_secondary, body);
-    let light_card = Rect::new(body.x, light_y + 20.0, body.w, 124.0);
+    // 2. Light themes row (4 Rex themes) — primary heading + muted "— 当前生效" suffix matching Rex
+    let light_y = mode_card.y + mode_card.h + 16.0;
+    frame.text(sec_f, (body.x + 2.0, light_y + 12.0), "浅色主题", t.text, body);
+    if !effective_dark {
+        let lw = frame.measure(sec_f, "浅色主题");
+        frame.text(sec_sub_f, (body.x + 2.0 + lw + 6.0, light_y + 12.0), "— 当前生效", t.text_tertiary, body);
+    }
+    let light_card = Rect::new(body.x, light_y + 20.0, body.w, 128.0);
     draw_settings_card(frame, light_card, t);
     draw_theme_row(
         frame,
@@ -1544,14 +1615,13 @@ fn draw_settings_themes(
     );
 
     // 3. Dark themes row (4 Rex themes)
-    let dark_y = light_card.y + light_card.h + 18.0;
-    let dark_header = if effective_dark {
-        "深色主题 — 当前生效"
-    } else {
-        "深色主题"
-    };
-    frame.text(sec_f, (body.x + 2.0, dark_y + 11.0), dark_header, t.text_secondary, body);
-    let dark_card = Rect::new(body.x, dark_y + 20.0, body.w, 124.0);
+    let dark_y = light_card.y + light_card.h + 16.0;
+    frame.text(sec_f, (body.x + 2.0, dark_y + 12.0), "深色主题", t.text, body);
+    if effective_dark {
+        let dw = frame.measure(sec_f, "深色主题");
+        frame.text(sec_sub_f, (body.x + 2.0 + dw + 6.0, dark_y + 12.0), "— 当前生效", t.text_tertiary, body);
+    }
+    let dark_card = Rect::new(body.x, dark_y + 20.0, body.w, 128.0);
     draw_settings_card(frame, dark_card, t);
     draw_theme_row(
         frame,
@@ -1574,8 +1644,8 @@ fn draw_theme_row(
     is_dark_row: bool,
 ) {
     let count = themes.len() as f32;
-    let pad_x = 14.0;
-    let gap = 12.0;
+    let pad_x = 16.0;
+    let gap = 14.0;
     let tile_w = ((card.w - pad_x * 2.0 - gap * (count - 1.0)) / count).floor();
     let tile_h = 68.0;
     let y = card.y + 18.0;
@@ -1603,34 +1673,44 @@ fn draw_theme_tile(
     hits: &mut HitMap,
     action: HitAction,
 ) {
-    frame.rounded(rect, 9.0, preview.term_bg);
-    if selected {
-        let ring = Rect::new(rect.x - 2.0, rect.y - 2.0, rect.w + 4.0, rect.h + 4.0);
-        frame.stroke_rounded(ring, 11.0, StrokeStyle::new(2.0), ui_theme.accent_solid, ring);
+    // Inner preview card always keeps its crisp 1px edge; selected state adds a concentric
+    // outer 2px accent ring with a clean 2px breathing gap (matching Rex `media_1798630603894`).
+    frame.rounded(rect, 8.0, preview.term_bg);
+    let tile_rim = if preview.is_dark {
+        rgba(255, 255, 255, 28)
     } else {
-        frame.stroke_rounded(rect, 9.0, StrokeStyle::new(1.0), ui_theme.border_strong, rect);
+        rgba(0, 0, 0, 28)
+    };
+    stroke_rounded_clean(frame, rect, 8.0, 1.0, tile_rim);
+    if selected {
+        let ring = Rect::new(rect.x - 4.0, rect.y - 4.0, rect.w + 8.0, rect.h + 8.0);
+        stroke_rounded_clean(frame, ring, 12.0, 2.0, ui_theme.accent_solid);
     }
 
-    // `Aa`
+    // `Aa` (`TYPE_TITLE` = 15px semibold)
+    let aa_f = Font::ui(TYPE_TITLE).weight(FontWeight::SEMIBOLD);
+    let top_row = Rect::new(rect.x, rect.y + 13.0, rect.w, 20.0);
     frame.text(
-        Font::ui(15.5).weight(FontWeight::SEMIBOLD),
-        (rect.x + 10.0, rect.y + 29.0),
+        aa_f,
+        (rect.x + 10.0, text_baseline_in(frame, aa_f, top_row)),
         "Aa",
         preview.tt_fg,
         rect,
     );
-    // `~/` pill badge
-    let badge = Rect::new(rect.x + 42.0, rect.y + 14.0, 26.0, 19.0);
+    // `~/` pill badge (horizontally + vertically centered inside badge)
+    let badge = Rect::new(rect.x + 41.0, rect.y + 14.0, 26.0, 18.0);
     frame.rounded(badge, 4.0, preview.tt_fg);
+    let badge_f = Font::mono(TYPE_CAPTION).weight(FontWeight::BOLD);
+    let bw = frame.measure(badge_f, "~/");
     frame.text(
-        Font::mono(10.5).weight(FontWeight::BOLD),
-        (badge.x + 5.5, badge.y + 13.0),
+        badge_f,
+        (badge.x + (badge.w - bw) * 0.5, text_baseline_in(frame, badge_f, badge)),
         "~/",
         preview.term_bg,
         badge,
     );
     // Cursor bar pill
-    frame.rounded(Rect::new(rect.x + 74.0, rect.y + 14.0, 9.0, 19.0), 3.0, preview.tt_cursor);
+    frame.rounded(Rect::new(rect.x + 73.0, rect.y + 14.0, 8.0, 18.0), 3.0, preview.tt_cursor);
 
     // 6 ANSI palette dots along bottom row
     let mut dx = rect.x + 10.0;
@@ -1641,8 +1721,8 @@ fn draw_theme_tile(
         dx += step;
     }
 
-    // Caption below tile
-    let cap_f = Font::ui(11.0).weight(if selected {
+    // Caption below tile (`TYPE_CAPTION` = 11px)
+    let cap_f = Font::ui(TYPE_CAPTION).weight(if selected {
         FontWeight::SEMIBOLD
     } else {
         FontWeight::NORMAL
@@ -1651,18 +1731,18 @@ fn draw_theme_tile(
     let cw = frame.measure(cap_f, &fitted);
     frame.text(
         cap_f,
-        (rect.x + (rect.w - cw) * 0.5, rect.y + rect.h + 19.0),
+        (rect.x + (rect.w - cw) * 0.5, rect.y + rect.h + 21.0),
         &fitted,
         if selected {
             ui_theme.text
         } else {
             ui_theme.text_secondary
         },
-        Rect::new(rect.x - 4.0, rect.y, rect.w + 8.0, rect.h + 26.0),
+        Rect::new(rect.x - 4.0, rect.y, rect.w + 8.0, rect.h + 28.0),
     );
 
     hits.items.push((
-        Rect::new(rect.x, rect.y, rect.w, rect.h + 24.0),
+        Rect::new(rect.x - 3.0, rect.y - 3.0, rect.w + 6.0, rect.h + 28.0),
         action,
     ));
 }
@@ -1674,46 +1754,47 @@ fn draw_settings_terminal(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(12.0).weight(FontWeight::SEMIBOLD);
-    let label_f = Font::ui(13.0);
-    let sub_f = Font::ui(11.5);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let label_f = Font::ui(TYPE_BODY);
+    let sub_f = Font::ui(TYPE_CAPTION);
 
-    // Section 1: Typography, Cursor & Selection (5 compact rows × 38px = 190px)
-    frame.text(sec_f, (body.x + 2.0, body.y + 10.0), "排版与交互", t.text_secondary, body);
-    let row_h = 38.0;
-    let card1 = Rect::new(body.x, body.y + 18.0, body.w, row_h * 5.0);
+    // Section 1: Typography, Cursor & Selection (5 uniform `FORM_ROW_H = 40px` rows)
+    frame.text(sec_f, (body.x + 2.0, body.y + 12.0), "排版与交互", t.text, body);
+    let row_h = FORM_ROW_H;
+    let card1 = Rect::new(body.x, body.y + 20.0, body.w, row_h * 5.0);
     draw_settings_card(frame, card1, t);
 
     // Row 1: Font size
     let r1 = Rect::new(card1.x, card1.y, card1.w, row_h);
-    frame.text(label_f, (r1.x + 14.0, r1.y + 23.5), "终端字号", t.text, r1);
-    let minus_r = Rect::new(r1.x + r1.w - 118.0, r1.y + 6.0, 26.0, 26.0);
-    let plus_r = Rect::new(r1.x + r1.w - 40.0, r1.y + 6.0, 26.0, 26.0);
+    frame.text(label_f, (r1.x + 14.0, text_baseline_in(frame, label_f, r1)), "终端字号", t.text, r1);
+    let minus_r = Rect::new(r1.x + r1.w - 118.0, r1.y + (r1.h - 26.0) * 0.5, 26.0, 26.0);
+    let plus_r = Rect::new(r1.x + r1.w - 40.0, r1.y + (r1.h - 26.0) * 0.5, 26.0, 26.0);
     draw_action_pill(frame, state, minus_r, "−", false, hits, HitAction::SettingsFontSmaller);
+    let val_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let size_txt = format!("{} pt", state.config.font_size.round() as i32);
-    let sw = frame.measure(label_f, &size_txt);
+    let sw = frame.measure(val_f, &size_txt);
     let mid_x = (minus_r.x + minus_r.w + plus_r.x) * 0.5;
-    frame.text(label_f, (mid_x - sw * 0.5, r1.y + 23.5), &size_txt, t.text, r1);
+    frame.text(val_f, (mid_x - sw * 0.5, text_baseline_in(frame, val_f, r1)), &size_txt, t.text, r1);
     draw_action_pill(frame, state, plus_r, "+", false, hits, HitAction::SettingsFontLarger);
     frame.rect(Rect::new(card1.x + 14.0, card1.y + row_h, card1.w - 28.0, 1.0), t.border);
 
     // Row 2: Line height %
     let r2 = Rect::new(card1.x, card1.y + row_h, card1.w, row_h);
-    frame.text(label_f, (r2.x + 14.0, r2.y + 23.5), "行距", t.text, r2);
-    let lh_minus = Rect::new(r2.x + r2.w - 118.0, r2.y + 6.0, 26.0, 26.0);
-    let lh_plus = Rect::new(r2.x + r2.w - 40.0, r2.y + 6.0, 26.0, 26.0);
+    frame.text(label_f, (r2.x + 14.0, text_baseline_in(frame, label_f, r2)), "行距", t.text, r2);
+    let lh_minus = Rect::new(r2.x + r2.w - 118.0, r2.y + (r2.h - 26.0) * 0.5, 26.0, 26.0);
+    let lh_plus = Rect::new(r2.x + r2.w - 40.0, r2.y + (r2.h - 26.0) * 0.5, 26.0, 26.0);
     draw_action_pill(frame, state, lh_minus, "−", false, hits, HitAction::SettingsLineHeightSmaller);
     let lh_txt = format!("{}%", state.config.line_height_pct);
-    let lw = frame.measure(label_f, &lh_txt);
+    let lw = frame.measure(val_f, &lh_txt);
     let lh_mid = (lh_minus.x + lh_minus.w + lh_plus.x) * 0.5;
-    frame.text(label_f, (lh_mid - lw * 0.5, r2.y + 23.5), &lh_txt, t.text, r2);
+    frame.text(val_f, (lh_mid - lw * 0.5, text_baseline_in(frame, val_f, r2)), &lh_txt, t.text, r2);
     draw_action_pill(frame, state, lh_plus, "+", false, hits, HitAction::SettingsLineHeightLarger);
     frame.rect(Rect::new(card1.x + 14.0, card1.y + row_h * 2.0, card1.w - 28.0, 1.0), t.border);
 
     // Row 3: Cursor style
     let r3 = Rect::new(card1.x, card1.y + row_h * 2.0, card1.w, row_h);
-    frame.text(label_f, (r3.x + 14.0, r3.y + 23.5), "光标样式", t.text, r3);
-    let cur_seg = Rect::new(r3.x + r3.w - 194.0, r3.y + 5.0, 180.0, 28.0);
+    frame.text(label_f, (r3.x + 14.0, text_baseline_in(frame, label_f, r3)), "光标样式", t.text, r3);
+    let cur_seg = Rect::new(r3.x + r3.w - 194.0, r3.y + (r3.h - 26.0) * 0.5, 180.0, 26.0);
     draw_segmented_three(
         frame,
         state,
@@ -1729,10 +1810,10 @@ fn draw_settings_terminal(
 
     // Row 4: Cursor blink
     let r4 = Rect::new(card1.x, card1.y + row_h * 3.0, card1.w, row_h);
-    frame.text(label_f, (r4.x + 14.0, r4.y + 23.5), "光标闪烁", t.text, r4);
+    frame.text(label_f, (r4.x + 14.0, text_baseline_in(frame, label_f, r4)), "光标闪烁", t.text, r4);
     draw_toggle_switch(
         frame,
-        Rect::new(r4.x + r4.w - 50.0, r4.y + 9.0, 36.0, 20.0),
+        Rect::new(r4.x + r4.w - 50.0, r4.y + (r4.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.cursor_blink,
         t,
         hits,
@@ -1742,10 +1823,10 @@ fn draw_settings_terminal(
 
     // Row 5: Copy on select
     let r5 = Rect::new(card1.x, card1.y + row_h * 4.0, card1.w, row_h);
-    frame.text(label_f, (r5.x + 14.0, r5.y + 23.5), "选中文本自动复制", t.text, r5);
+    frame.text(label_f, (r5.x + 14.0, text_baseline_in(frame, label_f, r5)), "选中文本自动复制", t.text, r5);
     draw_toggle_switch(
         frame,
-        Rect::new(r5.x + r5.w - 50.0, r5.y + 9.0, 36.0, 20.0),
+        Rect::new(r5.x + r5.w - 50.0, r5.y + (r5.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.copy_on_select,
         t,
         hits,
@@ -1754,20 +1835,20 @@ fn draw_settings_terminal(
 
     // Section 2: Interactive Monospace Font Selector (embedded JetBrains Mono + installed system mono fonts)
     let y2 = card1.y + card1.h + 14.0;
-    frame.text(sec_f, (body.x + 2.0, y2 + 10.0), "终端字体", t.text_secondary, body);
+    frame.text(sec_f, (body.x + 2.0, y2 + 12.0), "终端字体", t.text, body);
     let cur_font = if state.config.font_family.is_empty() {
         "JetBrains Mono（内置）"
     } else {
         state.config.font_family.as_str()
     };
     let cw = frame.measure(sub_f, cur_font);
-    frame.text(sub_f, (body.x + body.w - 2.0 - cw, y2 + 11.0), cur_font, t.accent, body);
+    frame.text(sub_f, (body.x + body.w - 2.0 - cw, y2 + 12.0), cur_font, t.accent, body);
 
     let list_card = Rect::new(body.x, y2 + 20.0, body.w, (body.y + body.h - (y2 + 20.0)).max(120.0));
     draw_settings_card(frame, list_card, t);
     hits.font_list_rect = Some(list_card);
 
-    let row_h = 34.0;
+    let font_row_h = 34.0;
     let pad = 6.0;
     let inner = Rect::new(
         list_card.x + 1.0,
@@ -1776,18 +1857,18 @@ fn draw_settings_terminal(
         list_card.h - 2.0,
     );
     let total_items = 1 + state.mono_fonts.len();
-    let content_h = pad * 2.0 + total_items as f32 * row_h;
+    let content_h = pad * 2.0 + total_items as f32 * font_row_h;
     let max_scroll = (content_h - inner.h).max(0.0);
     let scroll = state.font_list_scroll.clamp(0.0, max_scroll);
     let (cr, cg, cb) = if t.is_dark { (24u8, 27u8, 33u8) } else { (255u8, 255u8, 255u8) };
 
     frame.within(inner, |frame| {
         for idx in 0..total_items {
-            let ry = inner.y + pad + idx as f32 * row_h - scroll;
-            if ry + row_h < inner.y || ry > inner.y + inner.h {
+            let ry = inner.y + pad + idx as f32 * font_row_h - scroll;
+            if ry + font_row_h < inner.y || ry > inner.y + inner.h {
                 continue;
             }
-            let row = Rect::new(inner.x + pad, ry, inner.w - pad * 2.0, row_h - 2.0);
+            let row = Rect::new(inner.x + pad, ry, inner.w - pad * 2.0, font_row_h - 2.0);
             let (name, is_selected, action) = if idx == 0 {
                 (
                     "JetBrains Mono（内置默认 · 含 Nerd 符号）",
@@ -1817,13 +1898,13 @@ fn draw_settings_terminal(
             };
             frame.text(
                 f,
-                (row.x + 10.0, row.y + 20.5),
+                (row.x + 10.0, text_baseline_in(frame, f, row)),
                 name,
                 if is_selected { t.accent } else { t.text },
                 row,
             );
             if is_selected {
-                let dot = Rect::new(row.x + row.w - 18.0, row.y + 12.0, 8.0, 8.0);
+                let dot = Rect::new(row.x + row.w - 18.0, row.y + (row.h - 8.0) * 0.5, 8.0, 8.0);
                 frame.rounded(dot, 4.0, t.accent_solid);
             }
             let hit_top = row.y.max(inner.y);
@@ -1863,16 +1944,16 @@ fn draw_settings_terminal(
         }
     });
     // Re-stroke rounded border cleanly over the fade overlay.
-    frame.stroke_rounded(list_card, 10.0, StrokeStyle::new(1.0), t.border, list_card);
+    stroke_rounded_clean(frame, list_card, 10.0, 1.0, t.border);
 }
 
 fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body: Rect) {
     let t = state.theme;
-    let sec_f = Font::ui(12.0).weight(FontWeight::SEMIBOLD);
-    let label_f = Font::ui(12.5);
-    let key_f = Font::mono(11.5);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let label_f = Font::ui(TYPE_BODY);
+    let key_f = Font::mono(TYPE_LABEL);
 
-    frame.text(sec_f, (body.x + 2.0, body.y + 12.0), "常用快捷键", t.text_secondary, body);
+    frame.text(sec_f, (body.x + 2.0, body.y + 12.0), "常用快捷键", t.text, body);
     let rows: &[(&str, &str)] = &[
         ("新建标签", "Ctrl+Shift+T"),
         ("向右 / 向下分屏", "Ctrl+Shift+D / E"),
@@ -1883,21 +1964,21 @@ fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body:
         ("复制 / 粘贴", "Ctrl+Shift+C / V"),
         ("缩放 / 重置字号", "Ctrl+ = / - / 0"),
     ];
-    let row_h = 38.0;
+    let row_h = FORM_ROW_H;
     let card = Rect::new(body.x, body.y + 22.0, body.w, rows.len() as f32 * row_h);
     draw_settings_card(frame, card, t);
 
     for (i, &(name, keys)) in rows.iter().enumerate() {
-        let ry = card.y + i as f32 * row_h;
+        let r = Rect::new(card.x, card.y + i as f32 * row_h, card.w, row_h);
         if i > 0 {
-            frame.rect(Rect::new(card.x + 14.0, ry, card.w - 28.0, 1.0), t.border);
+            frame.rect(Rect::new(card.x + 14.0, r.y, card.w - 28.0, 1.0), t.border);
         }
-        frame.text(label_f, (card.x + 14.0, ry + 23.5), name, t.text, card);
+        frame.text(label_f, (r.x + 14.0, text_baseline_in(frame, label_f, r)), name, t.text, card);
         let kw = frame.measure(key_f, keys) + 14.0;
-        let cap = Rect::new(card.x + card.w - 14.0 - kw, ry + 8.0, kw, 22.0);
+        let cap = Rect::new(r.x + r.w - 14.0 - kw, r.y + (r.h - 24.0) * 0.5, kw, 24.0);
         frame.rounded(cap, 6.0, t.sidebar);
-        frame.stroke_rounded(cap, 6.0, StrokeStyle::new(1.0), t.border, card);
-        frame.text(key_f, (cap.x + 7.0, cap.y + 15.0), keys, t.text_secondary, cap);
+        stroke_rounded_clean(frame, cap, 6.0, 1.0, t.border);
+        frame.text(key_f, (cap.x + 7.0, text_baseline_in(frame, key_f, cap)), keys, t.text_secondary, cap);
     }
 }
 
@@ -1959,25 +2040,37 @@ fn draw_segmented_three(
 ) {
     let t = state.theme;
     let track_bg = if t.is_dark {
-        rgba(255, 255, 255, 16)
+        rgba(255, 255, 255, 14)
     } else {
         rgba(0, 0, 0, 14)
     };
+    let track_rim = if t.is_dark {
+        rgba(255, 255, 255, 22)
+    } else {
+        rgba(0, 0, 0, 18)
+    };
     frame.rounded(rect, rect.h * 0.5, track_bg);
+    stroke_rounded_clean(frame, rect, rect.h * 0.5, 1.0, track_rim);
     let seg_w = (rect.w - 4.0) / 3.0;
     for (i, (label, active, action)) in options.into_iter().enumerate() {
         let r = Rect::new(rect.x + 2.0 + i as f32 * seg_w, rect.y + 2.0, seg_w, rect.h - 4.0);
         if active {
             let pill_bg = if t.is_dark {
-                rgba(255, 255, 255, 34)
+                rgba(255, 255, 255, 42)
             } else {
                 rgb(255, 255, 255)
             };
+            let pill_rim = if t.is_dark {
+                rgba(255, 255, 255, 32)
+            } else {
+                rgba(0, 0, 0, 22)
+            };
             frame.rounded(r, r.h * 0.5, pill_bg);
+            stroke_rounded_clean(frame, r, r.h * 0.5, 1.0, pill_rim);
         } else if is_hovered(state.hover_pos, r) {
             frame.rounded(r, r.h * 0.5, t.hover);
         }
-        let f = Font::ui(12.0).weight(if active {
+        let f = Font::ui(TYPE_LABEL).weight(if active {
             FontWeight::MEDIUM
         } else {
             FontWeight::NORMAL
@@ -1985,61 +2078,7 @@ fn draw_segmented_three(
         let w = frame.measure(f, label);
         frame.text(
             f,
-            (r.x + (r.w - w) * 0.5, r.y + 16.5),
-            label,
-            if active { t.text } else { t.text_secondary },
-            r,
-        );
-        hits.items.push((r, action));
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_segmented_pair(
-    frame: &mut Frame<'_>,
-    state: &RenderState<'_>,
-    rect: Rect,
-    left_label: &str,
-    right_label: &str,
-    left_active: bool,
-    hits: &mut HitMap,
-    left_action: HitAction,
-    right_action: HitAction,
-) {
-    let t = state.theme;
-    let track_bg = if t.is_dark {
-        rgba(255, 255, 255, 16)
-    } else {
-        rgba(0, 0, 0, 14)
-    };
-    frame.rounded(rect, rect.h * 0.5, track_bg);
-    let half = (rect.w - 4.0) * 0.5;
-    let lr = Rect::new(rect.x + 2.0, rect.y + 2.0, half, rect.h - 4.0);
-    let rr = Rect::new(rect.x + 2.0 + half, rect.y + 2.0, half, rect.h - 4.0);
-
-    for (r, label, active, action) in [
-        (lr, left_label, left_active, left_action),
-        (rr, right_label, !left_active, right_action),
-    ] {
-        if active {
-            let pill_bg = if t.is_dark {
-                rgba(255, 255, 255, 34)
-            } else {
-                rgb(255, 255, 255)
-            };
-            frame.rounded(r, r.h * 0.5, pill_bg);
-        } else if is_hovered(state.hover_pos, r) {
-            frame.rounded(r, r.h * 0.5, t.hover);
-        }
-        let f = Font::ui(12.0).weight(if active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        });
-        let w = frame.measure(f, label);
-        frame.text(
-            f,
-            (r.x + (r.w - w) * 0.5, r.y + 16.5),
+            (r.x + (r.w - w) * 0.5, text_baseline_in(frame, f, r)),
             label,
             if active { t.text } else { t.text_secondary },
             r,
@@ -2065,22 +2104,28 @@ fn draw_action_pill(
     } else if hovered {
         t.selected
     } else if t.is_dark {
-        rgba(255, 255, 255, 16)
+        rgba(255, 255, 255, 18)
     } else {
-        rgba(0, 0, 0, 12)
+        rgba(0, 0, 0, 10)
     };
     let fg = if accent { t.accent_on_solid } else { t.text };
     frame.rounded(rect, r, bg);
     if !accent {
-        frame.stroke_rounded(rect, r, StrokeStyle::new(1.0), t.border, rect);
+        stroke_rounded_clean(frame, rect, r, 1.0, t.border_strong);
     }
-    let f = Font::ui(12.0).weight(if accent {
+    let f = Font::ui(TYPE_LABEL).weight(if accent {
         FontWeight::MEDIUM
     } else {
         FontWeight::NORMAL
     });
     let w = frame.measure(f, label);
-    frame.text(f, (rect.x + (rect.w - w) * 0.5, rect.y + 17.5), label, fg, rect);
+    frame.text(
+        f,
+        (rect.x + (rect.w - w) * 0.5, text_baseline_in(frame, f, rect)),
+        label,
+        fg,
+        rect,
+    );
     hits.items.push((rect, action));
 }
 
