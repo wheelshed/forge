@@ -7,7 +7,7 @@ section: utils
 priority: optional
 maintainer: "WheelShed <mancuoj@gmail.com>"
 description: |
-  轻量、原生的 Linux 终端
+  轻量、原生的 Linux 终端，纯 CPU 渲染，无 GPU 与老旧系统同样流畅
 homepage: "https://github.com/wheelshed/forge"
 license: Apache-2.0
 

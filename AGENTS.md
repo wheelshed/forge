@@ -6,13 +6,12 @@ Forge is a minimal, pure-CPU-rendered desktop terminal emulator targeting Linux 
 
 Every code architecture decision and UI element must trace directly to real reference source code or screenshots:
 
-- **UI Layout, Chrome & Motion**: **Rex** (Superlogical) real screenshots + **`huacnlee/nex`** (`tokens.ts`, `Sidebar.tsx`, `Panes.tsx`, `Toolbar.tsx`, `SettingsWindow.tsx`, `ThemesPage.tsx`) + local `merino-dark` / `merino-light` design tokens:
-  - Seamless left vertical tab sidebar (`186px`, no hard divider line in comfortable mode, single-line `30px` full-capsule tab pills with dark green-`>_` badges and inline muted cwd, minimal top/bottom icon bars).
-  - Rounded card split panes (`8px` radius, `8px` outer inset/gutter, unified pane surface with **no** dividing rule under the `32px` pane header, subtle glass-rim hairline border).
-  - Active pane keeps the deepest dark ground; inactive split panes lift slightly (`+2.5%` white in dark) with dimmed header (`0.75`) and content (`0.18`).
-  - Floating right-click context menus (`12px` radius, `28px` rows, grouped hairlines, right-aligned shortcut hints) for tabs and panes.
-  - Two-column Rex Settings modal (`General` / `Themes` / `Terminal` / `Shortcuts`) with 3-way `System / Light / Dark` appearance selector, 8 verbatim Rex theme tiles (4 Light: `Merino Light`, `Alpine Milk`, `Buttercream Diner`, `Coastal Linen`; 4 Dark: `Merino Dark`, `Abyssal Trench`, `Basalt Shore`, `Cathode Amber`), live system monospace font switcher, line height %, cursor style, copy-on-select, pane padding, and `36×20` pill toggle switches.
-  - Linux system dark/light detection (`src/color_scheme.rs`, matching Winc) via XDG Desktop Portal (`dbus-send`) + `gsettings` fallback; macOS via `winit` `Window::theme()` / `ThemeChanged`.
+- **视觉体系与控件规范（WheelShed 统一标准）**：对齐 **[CPUI](https://github.com/DEEIX-AI/cpui)** 原生控件几何与 **[Winc](https://github.com/DEEIX-AI/Winc)** 设计语言（与 Flint 共用同一套体系）：
+  - 默认主题为「**Winc 夜航**」（`winc-night`，`#1B1E24` 侧栏 / `#15171C` 终端槽 / `#23262C` 分组卡 / `#263857` 淡蓝选中行 / OKLCH ANSI 语法色）与「**Winc 晴昼**」（`winc-day`，`#F0F2F5` 侧栏 / `#FBFBFC` 终端卡 / `#F3F4F6` 分组卡 / `#DAE3F5` 天蓝选中行），并保留 3 套浅/深色精选主题。
+  - 控件几何严格遵循 CPUI：`r=10` 设置弹窗、`r=8` 分组卡/终端卡/右键菜单、`r=6` 选中行/标签/按钮/分段控件（`h=24`）与 `r=4` 分段滑块/按键帽、`36×20` 开关。
+- **终端布局与交互骨架**：参考 **Rex** / **`huacnlee/nex`** 的高效终端布局：
+  - 左侧垂直标签栏（`186px`，可折叠为顶栏）、圆角分屏卡（`r=8`、`8px` 间距、无 header 分隔线、非激活分屏柔暗）、右键菜单与两栏设置弹窗（通用 / 主题 / 终端 / 快捷键）。
+  - Linux 系统深浅色检测（`src/color_scheme.rs`，对齐 Winc）：XDG Desktop Portal（`dbus-send`）+ `gsettings` 回退；macOS 通过 `winit` `Window::theme()` / `ThemeChanged`。
 - **Default Fonts & Fallback**: **Ghostty** (`src/font/embedded.zig`) + **ELYTerminal** (`assets/fonts/`) + **Winc** (`cpui-render`):
   - Terminal default embeds `JetBrainsMono-{Regular,Bold,Italic,BoldItalic}.ttf` + `SymbolsNerdFontMono-Regular.ttf` via `FontSpec::Bytes`, with `cpui-render` system `fontconfig` CJK fallback and user config override.
   - UI chrome font leaves `FontSet.ui = []` (matching Winc) so `fontconfig` resolves the platform UI font.

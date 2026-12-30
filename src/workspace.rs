@@ -119,7 +119,9 @@ impl Workspace {
             if self.tabs.is_empty() {
                 return true;
             }
-            if self.active_tab >= self.tabs.len() {
+            if tab_idx < self.active_tab {
+                self.active_tab -= 1;
+            } else if self.active_tab >= self.tabs.len() {
                 self.active_tab = self.tabs.len() - 1;
             }
         }
@@ -137,7 +139,9 @@ impl Workspace {
         if self.tabs.is_empty() {
             return true;
         }
-        if self.active_tab >= self.tabs.len() {
+        if idx < self.active_tab {
+            self.active_tab -= 1;
+        } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
         }
         false
@@ -191,7 +195,7 @@ impl Workspace {
 
     pub fn clear_pane(&self, pane_id: PaneId) {
         if let Some(pane) = self.panes.get(&pane_id) {
-            pane.write_bytes(b"\x1b[2J\x1b[H".to_vec());
+            pane.clear_screen();
         }
     }
 
@@ -266,7 +270,7 @@ impl Workspace {
             "running 3 tests\r\n",
             "test keys::tests::ctrl_codes_and_paste ... \x1b[32mok\x1b[0m\r\n",
             "test panes::tests::split_remove_and_navigate ... \x1b[32mok\x1b[0m\r\n",
-            "test theme::tests::merino_tokens ... \x1b[32mok\x1b[0m\r\n\r\n",
+            "test theme::tests::winc_tokens ... \x1b[32mok\x1b[0m\r\n\r\n",
             "\x1b[1m中文输入测试\x1b[0m: 纯 CPU 渲染 · Fcitx 预编辑 · 零 GPU 依赖\r\n",
             "┌──────────────┬────────────┬──────────────┐\r\n",
             "│ 渲染后端     │ 最低 glibc │ 默认字体     │\r\n",
@@ -303,7 +307,14 @@ impl Workspace {
         );
         ws.panes.insert(
             p2,
-            PtyPane::from_ansi_demo(p2, "zigbuild", "~/Projects/forge", 42, 14, pane2_ansi.as_bytes()),
+            PtyPane::from_ansi_demo(
+                p2,
+                "zigbuild",
+                "~/Projects/forge",
+                42,
+                14,
+                pane2_ansi.as_bytes(),
+            ),
         );
         ws.panes.insert(
             p3,
@@ -349,4 +360,20 @@ pub fn default_cwd() -> PathBuf {
         .ok()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_earlier_tab_preserves_active_tab() {
+        let mut ws = Workspace::demo_for_screenshot();
+        assert_eq!(ws.tabs.len(), 3);
+        let tab1_pane = ws.tabs[1].active_pane;
+        ws.select_tab(1);
+        assert!(!ws.close_tab(0));
+        assert_eq!(ws.active_tab, 0);
+        assert_eq!(ws.active_pane_id(), Some(tab1_pane));
+    }
 }

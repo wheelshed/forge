@@ -86,8 +86,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
-            light_theme: "merino-light".to_string(),
-            dark_theme: "merino-dark".to_string(),
+            light_theme: "winc-day".to_string(),
+            dark_theme: "winc-night".to_string(),
             font_family: String::new(),
             font_size: 14.0,
             line_height_pct: 105,

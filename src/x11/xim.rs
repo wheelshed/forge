@@ -320,7 +320,7 @@ fn poll_readable(fd: BorrowedFd<'_>, timeout: Option<Duration>) -> bool {
 struct XimConn {
     client: XimClient,
     handler: Handler,
-    raw_keys: VecDeque<KeyPressEvent>,
+    raw_keys: VecDeque<(KeyPressEvent, Instant)>,
     watch: Watch,
     last_spot: (i16, i16),
 }
@@ -349,7 +349,7 @@ impl XimConn {
             }
             while let Some(ev) = client.conn().poll_for_event().ok().flatten() {
                 if let Event::KeyPress(kp) = ev {
-                    raw_keys.push_back(kp);
+                    raw_keys.push_back((kp, Instant::now()));
                     continue;
                 }
                 let _ = client.filter_event(&ev, &mut handler);
@@ -374,14 +374,34 @@ impl XimConn {
                 if self.raw_keys.len() > 64 {
                     self.raw_keys.pop_front();
                 }
-                self.raw_keys.push_back(kp);
+                self.raw_keys.push_back((kp, Instant::now()));
                 continue;
             }
             self.client.filter_event(&ev, &mut self.handler)?;
         }
+        // Drop raw key events that are too old to belong to the current keypress.
+        let stale = Duration::from_millis(250);
+        while self
+            .raw_keys
+            .front()
+            .is_some_and(|(_, at)| at.elapsed() > stale)
+        {
+            self.raw_keys.pop_front();
+        }
         self.handler.clear_stale();
         self.watch.drained();
         Ok(got)
+    }
+
+    fn discard_key(&mut self) -> Result<(), ClientError> {
+        self.drain()?;
+        if self.raw_keys.is_empty()
+            && poll_readable(self.client.conn().stream().as_fd(), Some(RAW_KEY_TIMEOUT))
+        {
+            self.drain()?;
+        }
+        let _ = self.raw_keys.pop_front();
+        Ok(())
     }
 
     fn set_spot(&mut self, spot: (i16, i16)) -> Result<(), ClientError> {
@@ -441,7 +461,7 @@ impl XimConn {
         {
             self.drain()?;
         }
-        let Some(kp) = self.raw_keys.pop_front() else {
+        let Some((kp, _)) = self.raw_keys.pop_front() else {
             return Ok(false);
         };
         self.handler.pending.push_back(PendingKey {
@@ -530,6 +550,18 @@ pub fn set_focus(window: &WinitWindow, focused: bool) {
     let mut state = lock();
     if let Some(conn) = state.conn.as_mut()
         && conn.set_focus(focused).is_err()
+    {
+        state.fail();
+    }
+}
+
+pub fn discard_key(window: &WinitWindow) {
+    if super::x11_window_id(window).is_none() {
+        return;
+    }
+    let mut state = lock();
+    if let Some(conn) = state.conn.as_mut()
+        && conn.discard_key().is_err()
     {
         state.fail();
     }

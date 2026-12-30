@@ -1,10 +1,10 @@
 [package]
 name = "forge"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.91"
 license = "Apache-2.0"
-description = "轻量、原生的 Linux 终端"
+description = "轻量、原生的 Linux 终端，纯 CPU 渲染，无 GPU 与老旧系统同样流畅"
 repository = "https://github.com/wheelshed/forge"
 
 [dependencies]

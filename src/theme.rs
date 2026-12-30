@@ -1,6 +1,4 @@
-//! Rex built-in Light & Dark themes (4 Light + 4 Dark).
-//!
-//! All values extracted verbatim from Rex's `SuperUI_SuperDesignTokens.bundle/.../themes.json`.
+//! Built-in Light & Dark themes, led by Winc («Winc 夜航» / «Winc 晴昼») plus curated companions.
 
 use cpui_render::Color;
 use serde::{Deserialize, Serialize};
@@ -126,35 +124,123 @@ impl Theme {
     }
 }
 
-pub const LIGHT_THEMES: &[&Theme] = &[
-    &MERINO_LIGHT,
-    &ALPINE_MILK,
-    &BUTTERCREAM_DINER,
-    &COASTAL_LINEN,
-];
+pub const LIGHT_THEMES: &[&Theme] = &[&WINC_DAY, &MERINO_LIGHT, &BUTTERCREAM_DINER, &COASTAL_LINEN];
 
-pub const DARK_THEMES: &[&Theme] = &[
-    &MERINO_DARK,
-    &ABYSSAL_TRENCH,
-    &BASALT_SHORE,
-    &CATHODE_AMBER,
-];
+pub const DARK_THEMES: &[&Theme] = &[&WINC_NIGHT, &MERINO_DARK, &ABYSSAL_TRENCH, &CATHODE_AMBER];
 
 pub fn find_light(id: &str) -> &'static Theme {
-    LIGHT_THEMES
-        .iter()
-        .copied()
-        .find(|t| t.id == id)
-        .unwrap_or(&MERINO_LIGHT)
+    match id {
+        "alpine-milk" => &ALPINE_MILK,
+        _ => LIGHT_THEMES
+            .iter()
+            .copied()
+            .find(|t| t.id == id)
+            .unwrap_or(&WINC_DAY),
+    }
 }
 
 pub fn find_dark(id: &str) -> &'static Theme {
-    DARK_THEMES
-        .iter()
-        .copied()
-        .find(|t| t.id == id)
-        .unwrap_or(&MERINO_DARK)
+    match id {
+        "basalt-shore" => &BASALT_SHORE,
+        _ => DARK_THEMES
+            .iter()
+            .copied()
+            .find(|t| t.id == id)
+            .unwrap_or(&WINC_NIGHT),
+    }
 }
+
+/// «Winc 夜航» — unified WheelShed dark theme shared with Winc & Flint.
+pub const WINC_NIGHT: Theme = Theme {
+    id: "winc-night",
+    name: "Winc 夜航",
+    is_dark: true,
+    bg: Color::hex(0x15171c),
+    sidebar: Color::hex(0x1b1e24),
+    raised: Color::hex(0x23262c),
+    pane_inactive: Color::hex(0x191c22),
+    term_bg: Color::hex(0x15171c),
+    border: Color::hex(0x2e323a),
+    border_strong: Color::hex(0x434956),
+    hover: Color::hex(0x26292f),
+    selected: Color::hex(0x263857),
+    text: Color::hex(0xd4d8df),
+    text_secondary: Color::hex(0x959ca8),
+    text_tertiary: Color::hex(0x656c78),
+    accent: Color::hex(0x78aef2),
+    accent_solid: Color::hex(0x3d6fc4),
+    accent_on_solid: Color::hex(0xffffff),
+    accent_dim: Color::hex(0x23314a),
+    danger: Color::hex(0xf07f7f),
+    success: Color::hex(0x5fbfa0),
+    tt_fg: Color::hex(0xd4d8df),
+    tt_cursor: Color::hex(0x78aef2),
+    tt_selection_bg: rgba(61, 111, 196, 92),
+    ansi: [
+        Color::hex(0x2c3038),
+        Color::hex(0xf07f7f),
+        Color::hex(0x75b18b),
+        Color::hex(0xd7915c),
+        Color::hex(0x78aef2),
+        Color::hex(0xc28ec4),
+        Color::hex(0x6ddad6),
+        Color::hex(0xc5cbd4),
+        Color::hex(0x7f8796),
+        Color::hex(0xf59b9b),
+        Color::hex(0x8ec9a3),
+        Color::hex(0xe4a878),
+        Color::hex(0x95c2f7),
+        Color::hex(0xd4a9d6),
+        Color::hex(0x8be6e2),
+        Color::hex(0xeaecef),
+    ],
+};
+
+/// «Winc 晴昼» — unified WheelShed light theme shared with Winc & Flint.
+pub const WINC_DAY: Theme = Theme {
+    id: "winc-day",
+    name: "Winc 晴昼",
+    is_dark: false,
+    bg: Color::hex(0xf3f4f6),
+    sidebar: Color::hex(0xf0f2f5),
+    raised: Color::hex(0xf3f4f6),
+    pane_inactive: Color::hex(0xf5f6f8),
+    term_bg: Color::hex(0xfbfbfc),
+    border: Color::hex(0xe2e4e8),
+    border_strong: Color::hex(0xcbd0d9),
+    hover: Color::hex(0xe8ebf0),
+    selected: Color::hex(0xdae3f5),
+    text: Color::hex(0x24272e),
+    text_secondary: Color::hex(0x5c6370),
+    text_tertiary: Color::hex(0x8a919e),
+    accent: Color::hex(0x2b66d2),
+    accent_solid: Color::hex(0x2b66d2),
+    accent_on_solid: Color::hex(0xffffff),
+    accent_dim: Color::hex(0xe5edfa),
+    danger: Color::hex(0xc2373a),
+    success: Color::hex(0x16805f),
+    tt_fg: Color::hex(0x24272e),
+    tt_cursor: Color::hex(0x2b66d2),
+    tt_selection_bg: rgba(43, 102, 210, 56),
+    ansi: [
+        Color::hex(0x24272e),
+        Color::hex(0xc2373a),
+        Color::hex(0x1d691a),
+        Color::hex(0x9a5d12),
+        Color::hex(0x2b66d2),
+        Color::hex(0x58309d),
+        Color::hex(0x156686),
+        Color::hex(0x5c6370),
+        Color::hex(0x6b717d),
+        Color::hex(0xd84a4d),
+        Color::hex(0x268023),
+        Color::hex(0xb4711e),
+        Color::hex(0x3f7ae6),
+        Color::hex(0x7246bc),
+        Color::hex(0x1f7e9f),
+        Color::hex(0x9aa0ab),
+    ],
+};
 
 pub const MERINO_DARK: Theme = Theme {
     id: "merino-dark",
@@ -521,14 +607,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rex_theme_registry() {
+    fn theme_registry_defaults_to_winc() {
         assert_eq!(LIGHT_THEMES.len(), 4);
         assert_eq!(DARK_THEMES.len(), 4);
         assert!(ThemeMode::System.is_dark(true));
         assert!(!ThemeMode::System.is_dark(false));
         assert_eq!(find_dark("abyssal-trench").name, "Abyssal Trench");
         assert_eq!(find_light("buttercream-diner").name, "Buttercream Diner");
-        assert_eq!(find_dark("unknown").id, "merino-dark");
-        assert_eq!(find_light("unknown").id, "merino-light");
+        assert_eq!(find_dark("unknown").id, "winc-night");
+        assert_eq!(find_light("unknown").id, "winc-day");
     }
 }

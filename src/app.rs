@@ -4,10 +4,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::index::Side;
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::TermMode;
-use cpui_render::{Rect, Renderer};
+use alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+use cpui_render::{Color, Rect, Renderer};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -88,6 +90,7 @@ struct ForgeApp {
     next_blink: Option<Instant>,
     need_redraw: bool,
     need_resize_sync: bool,
+    clipboard: Option<arboard::Clipboard>,
     #[cfg(all(unix, not(target_os = "macos")))]
     xim_active: bool,
 }
@@ -122,6 +125,7 @@ impl ForgeApp {
             next_blink: None,
             need_redraw: true,
             need_resize_sync: true,
+            clipboard: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             xim_active: false,
         }
@@ -247,26 +251,31 @@ impl ForgeApp {
         );
     }
 
-    fn copy_selection(&self) {
-        let Some(pane) = self.workspace.active_pane() else {
-            return;
-        };
-        let Some(text) = pane.selection_to_string() else {
+    fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(text) = self
+            .workspace
+            .active_pane()
+            .and_then(|p| p.selection_to_string())
+        else {
             return;
         };
         if text.is_empty() {
             return;
         }
-        if let Ok(mut cb) = arboard::Clipboard::new() {
+        if let Some(cb) = self.clipboard() {
             let _ = cb.set_text(text);
         }
     }
 
     fn paste_clipboard(&mut self) {
-        let Ok(mut cb) = arboard::Clipboard::new() else {
-            return;
-        };
-        let Ok(text) = cb.get_text() else {
+        let Some(text) = self.clipboard().and_then(|cb| cb.get_text().ok()) else {
             return;
         };
         if text.is_empty() {
@@ -813,10 +822,10 @@ impl ForgeApp {
         renderer.draw(|frame| {
             hits = draw_window(frame, &state);
         });
-        let size_changed =
-            (self.hits.workspace_area.w - hits.workspace_area.w).abs() > 0.5
-                || (self.hits.workspace_area.h - hits.workspace_area.h).abs() > 0.5
-                || (self.hits.cell_w - hits.cell_w).abs() > 0.01;
+        let size_changed = (self.hits.workspace_area.w - hits.workspace_area.w).abs() > 0.5
+            || (self.hits.workspace_area.h - hits.workspace_area.h).abs() > 0.5
+            || (self.hits.cell_w - hits.cell_w).abs() > 0.01
+            || (self.hits.line_h - hits.line_h).abs() > 0.01;
         self.hits = hits;
         self.need_redraw = false;
 
@@ -901,8 +910,48 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 self.need_resize_sync = true;
                 self.request_redraw();
             }
+            UserEvent::PtyWrite(pane_id, text) => {
+                if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                    pane.write_bytes(text.into_bytes());
+                }
+            }
+            UserEvent::PtyColorRequest(pane_id, index, formatter) => {
+                let theme = self.active_theme();
+                let color: Color = if index == NamedColor::Foreground as usize {
+                    theme.tt_fg
+                } else if index == NamedColor::Background as usize {
+                    theme.term_bg
+                } else if index == NamedColor::Cursor as usize {
+                    theme.tt_cursor
+                } else if index < 256 {
+                    theme.indexed_color(index as u8)
+                } else {
+                    theme.tt_fg
+                };
+                let rgb = Rgb {
+                    r: (color.r * 255.0).round() as u8,
+                    g: (color.g * 255.0).round() as u8,
+                    b: (color.b * 255.0).round() as u8,
+                };
+                let reply = formatter(rgb);
+                if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                    pane.write_bytes(reply.into_bytes());
+                }
+            }
+            UserEvent::PtySizeRequest(pane_id, formatter) => {
+                if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                    let ws = WindowSize {
+                        num_lines: pane.rows as u16,
+                        num_cols: pane.cols as u16,
+                        cell_width: self.hits.cell_w.round().max(1.0) as u16,
+                        cell_height: self.hits.line_h.round().max(1.0) as u16,
+                    };
+                    let reply = formatter(ws);
+                    pane.write_bytes(reply.into_bytes());
+                }
+            }
             UserEvent::PtyClipboardStore(text) => {
-                if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Some(cb) = self.clipboard() {
                     let _ = cb.set_text(text);
                 }
             }
@@ -1000,6 +1049,12 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     return;
                 }
                 if self.try_handle_shortcut(&event, self.modifiers, event_loop) {
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    if self.xim_active
+                        && let Some(w) = &self.window
+                    {
+                        crate::x11::xim::discard_key(w);
+                    }
                     return;
                 }
                 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1158,12 +1213,10 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             .is_some_and(|r| crate::render::rect_contains(r, hx, hy))
                     {
                         let dy = match delta {
-                            MouseScrollDelta::LineDelta(_, y) => -y * 34.0,
+                            MouseScrollDelta::LineDelta(_, y) => -y * 31.0,
                             MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                         };
-                        let total = (1 + self.mono_fonts.len()) as f32 * 34.0 + 12.0;
-                        let view_h = self.hits.font_list_rect.map_or(200.0, |r| r.h - 2.0);
-                        let max_scroll = (total - view_h).max(0.0);
+                        let max_scroll = self.hits.font_list_max_scroll;
                         self.font_list_scroll = (self.font_list_scroll + dy).clamp(0.0, max_scroll);
                         self.request_redraw();
                     }

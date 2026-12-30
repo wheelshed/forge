@@ -15,17 +15,24 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::tty::{self, Options as PtyOptions, Shell};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
+use alacritty_terminal::vte::ansi::{
+    ClearMode, CursorShape, CursorStyle, Handler as AnsiHandler, Processor, Rgb,
+};
 use winit::event_loop::EventLoopProxy;
 
 use crate::config::Config;
 use crate::panes::PaneId;
 
-#[derive(Debug)]
 pub enum UserEvent {
     PtyWake(PaneId),
     PtyTitle(PaneId, String),
     PtyExit(PaneId),
+    PtyWrite(PaneId, String),
+    PtyColorRequest(PaneId, usize, Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>),
+    PtySizeRequest(
+        PaneId,
+        Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>,
+    ),
     PtyClipboardStore(String),
     UpdaterTick,
     FontsLoaded(Vec<String>),
@@ -33,6 +40,28 @@ pub enum UserEvent {
     SystemTheme(bool),
     #[cfg(all(unix, not(target_os = "macos")))]
     XimWake,
+}
+
+impl std::fmt::Debug for UserEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PtyWake(id) => f.debug_tuple("PtyWake").field(id).finish(),
+            Self::PtyTitle(id, t) => f.debug_tuple("PtyTitle").field(id).field(t).finish(),
+            Self::PtyExit(id) => f.debug_tuple("PtyExit").field(id).finish(),
+            Self::PtyWrite(id, _) => f.debug_tuple("PtyWrite").field(id).finish(),
+            Self::PtyColorRequest(id, idx, _) => {
+                f.debug_tuple("PtyColorRequest").field(id).field(idx).finish()
+            }
+            Self::PtySizeRequest(id, _) => f.debug_tuple("PtySizeRequest").field(id).finish(),
+            Self::PtyClipboardStore(_) => write!(f, "PtyClipboardStore"),
+            Self::UpdaterTick => write!(f, "UpdaterTick"),
+            Self::FontsLoaded(v) => f.debug_tuple("FontsLoaded").field(&v.len()).finish(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Self::SystemTheme(d) => f.debug_tuple("SystemTheme").field(d).finish(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Self::XimWake => write!(f, "XimWake"),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,6 +87,19 @@ impl EventListener for PaneListener {
             }
             Event::ChildExit(_) | Event::Exit => {
                 let _ = proxy.send_event(UserEvent::PtyExit(self.pane_id));
+            }
+            Event::PtyWrite(text) => {
+                let _ = proxy.send_event(UserEvent::PtyWrite(self.pane_id, text));
+            }
+            Event::ColorRequest(index, formatter) => {
+                let _ = proxy.send_event(UserEvent::PtyColorRequest(
+                    self.pane_id,
+                    index,
+                    formatter,
+                ));
+            }
+            Event::TextAreaSizeRequest(formatter) => {
+                let _ = proxy.send_event(UserEvent::PtySizeRequest(self.pane_id, formatter));
             }
             Event::ClipboardStore(_, text) => {
                 let _ = proxy.send_event(UserEvent::PtyClipboardStore(text));
@@ -246,6 +288,12 @@ impl PtyPane {
 
     pub fn scroll_to_bottom(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
+    }
+
+    pub fn clear_screen(&self) {
+        let mut term = self.term.lock();
+        term.clear_screen(ClearMode::All);
+        term.clear_screen(ClearMode::Saved);
     }
 
     pub fn mode(&self) -> TermMode {

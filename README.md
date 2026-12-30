@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/forge.svg" width="72" height="72" alt="Forge" />
   <h1>Forge</h1>
-  <p>轻量、原生的 Linux 终端。</p>
+  <p>轻量、原生的 Linux 终端，纯 CPU 渲染，无 GPU 与老旧系统同样流畅。</p>
   <p>
     <a href="https://github.com/wheelshed/forge/actions/workflows/ci.yml"><img src="https://github.com/wheelshed/forge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
@@ -21,7 +21,7 @@
 - **原生轻量**：Rust 原生编写，压缩包约 5 MB；纯 CPU 渲染，不依赖 GPU，低配与云桌面同样流畅。
 - **标签与分屏**：左侧可折叠垂直标签栏与圆角卡片分屏，支持拖拽调宽、单屏放大、右键菜单与非激活分屏柔暗。
 - **字体与中文**：内置 `JetBrains Mono` 与 `Symbols Nerd Font`，支持在设置中一键切换本机等宽字体与行距；中文自动回退对齐，X11 采用 `zed-xim` 异步协议支持 Fcitx 行内预编辑与候选框跟随。
-- **开箱即用**：内置 8 套 Rex 浅/深色主题并支持跟随系统自动切换，提供光标样式、内边距、选区自动复制与感知系统代理的应用内更新。
+- **开箱即用**：默认采用 Winc 夜航 / 晴昼主题，内置多套浅/深色配色并支持跟随系统自动切换，提供光标样式、内边距、选区自动复制与感知系统代理的应用内更新。
 
 ## 安装
 

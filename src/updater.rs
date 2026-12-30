@@ -24,6 +24,7 @@ const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/wheelshed/forge/releases
 const ASSET_TARBALL: &str = "forge-linux-x86_64.tar.gz";
 const ASSET_SHA256: &str = "forge-linux-x86_64.tar.gz.sha256";
 const ASSET_RPM: &str = "forge-linux-x86_64.rpm";
+const ASSET_RPM_SHA256: &str = "forge-linux-x86_64.rpm.sha256";
 
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
@@ -31,6 +32,7 @@ pub struct ReleaseInfo {
     pub tarball_url: Option<String>,
     pub sha256_url: Option<String>,
     pub rpm_url: Option<String>,
+    pub rpm_sha256_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +229,7 @@ fn fetch_latest_release(proxy_cfg: &ProxyConfig) -> Result<Option<ReleaseInfo>, 
         tarball_url: Some(format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{ASSET_TARBALL}")),
         sha256_url: Some(format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{ASSET_SHA256}")),
         rpm_url: Some(format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{ASSET_RPM}")),
+        rpm_sha256_url: Some(format!("{RELEASE_DOWNLOAD_BASE}/{tag}/{ASSET_RPM_SHA256}")),
     }))
 }
 
@@ -269,12 +272,17 @@ fn download_and_replace_tarball(
     let tarball_path = tmp_dir.join(ASSET_TARBALL);
     download_file(url, &tarball_path, proxy_cfg)?;
 
-    if let Some(sha_url) = info.sha256_url.as_deref() {
-        let sha_path = tmp_dir.join(ASSET_SHA256);
-        if download_file(sha_url, &sha_path, proxy_cfg).is_ok() {
-            verify_sha256(&tmp_dir, &sha_path)?;
-        }
-    }
+    let sha_url = info
+        .sha256_url
+        .as_deref()
+        .ok_or_else(|| "Release 缺少 SHA-256 校验文件".to_string())?;
+    let sha_path = tmp_dir.join(ASSET_SHA256);
+    download_file(sha_url, &sha_path, proxy_cfg).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
+    verify_sha256(&tmp_dir, &sha_path).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
 
     let extract_status = Command::new("tar")
         .args(["-xzf"])
@@ -324,7 +332,21 @@ fn download_and_install_rpm(
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
 
     let rpm_path = tmp_dir.join(ASSET_RPM);
-    download_file(url, &rpm_path, proxy_cfg)?;
+    download_file(url, &rpm_path, proxy_cfg).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
+
+    let sha_url = info
+        .rpm_sha256_url
+        .as_deref()
+        .ok_or_else(|| "Release 缺少 RPM 校验文件".to_string())?;
+    let sha_path = tmp_dir.join(ASSET_RPM_SHA256);
+    download_file(sha_url, &sha_path, proxy_cfg).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
+    verify_sha256(&tmp_dir, &sha_path).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
 
     let status = Command::new("pkexec")
         .args(["rpm", "-Uvh", "--force"])
