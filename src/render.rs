@@ -70,6 +70,56 @@ fn stroke_rounded_clean(
     );
 }
 
+/// Multi-layer concentric elevation shadow (pure CPU, no blur cost, eliminates hard single-rect ledges).
+fn draw_soft_shadow(frame: &mut Frame<'_>, rect: Rect, radius: f32, is_dark: bool, modal: bool) {
+    let layers: &[(f32, f32, u8)] = match (is_dark, modal) {
+        (true, true) => &[
+            (1.0, 2.0, 42),
+            (3.0, 5.0, 28),
+            (6.0, 9.0, 18),
+            (10.0, 14.0, 10),
+        ],
+        (false, true) => &[
+            (0.5, 1.5, 16),
+            (2.0, 4.0, 11),
+            (5.0, 8.0, 7),
+            (9.0, 13.0, 4),
+        ],
+        (true, false) => &[
+            (0.5, 1.5, 36),
+            (2.0, 3.5, 22),
+            (4.5, 6.5, 12),
+            (7.5, 10.0, 6),
+        ],
+        (false, false) => &[
+            (0.5, 1.0, 14),
+            (1.5, 3.0, 9),
+            (3.5, 5.5, 5),
+            (6.0, 8.5, 3),
+        ],
+    };
+    for &(spread, dy, alpha) in layers.iter().rev() {
+        frame.rounded(
+            Rect::new(
+                rect.x - spread,
+                rect.y + dy - spread * 0.4,
+                rect.w + spread * 2.0,
+                rect.h + spread * 1.4,
+            ),
+            radius + spread,
+            rgba(0, 0, 0, alpha),
+        );
+    }
+}
+
+fn settings_card_bg(t: &Theme) -> Color {
+    if t.is_dark {
+        t.raised
+    } else {
+        rgb(255, 255, 255)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
     #[default]
@@ -528,7 +578,7 @@ fn draw_collapsed_topbar(
         } else {
             ui_13
         };
-        let baseline = pill.y + 19.5;
+        let baseline = text_baseline_in(frame, f, pill);
         frame.text(
             f,
             (text_left, baseline),
@@ -541,11 +591,14 @@ fn draw_collapsed_topbar(
             text_clip,
         );
         let tw = frame.measure(f, &title);
-        if !cwd.is_empty() && tw + 14.0 < text_clip.w {
+        let cwd_x = text_left + tw + 6.0;
+        if !cwd.is_empty() && cwd_x + 12.0 < text_clip.x + text_clip.w {
+            let avail = (text_clip.x + text_clip.w) - cwd_x;
+            let fitted = truncate_to_width(frame, ui_13, &cwd, avail);
             frame.text(
                 ui_13,
-                (text_left + tw + 6.0, baseline),
-                &cwd,
+                (cwd_x, baseline),
+                &fitted,
                 t.text_tertiary,
                 text_clip,
             );
@@ -1178,21 +1231,17 @@ fn draw_context_menu(
     let my = menu.y.min((bounds.h - menu_h - 8.0).max(8.0)).max(8.0);
     let panel = Rect::new(mx, my, menu_w, menu_h);
 
-    // Subtle soft ambient shadow + crisp glass-menu card.
-    frame.rounded(
-        Rect::new(panel.x - 1.0, panel.y + 4.0, panel.w + 2.0, panel.h + 2.0),
-        13.0,
-        rgba(0, 0, 0, if t.is_dark { 82 } else { 30 }),
-    );
+    // Multi-layer soft ambient shadow + theme-tinted floating menu panel.
+    draw_soft_shadow(frame, panel, 12.0, t.is_dark, false);
     let panel_bg = if t.is_dark {
-        rgb(34, 38, 46)
+        t.raised.mix(rgb(255, 255, 255), 0.04)
     } else {
         rgb(255, 255, 255)
     };
     let panel_rim = if t.is_dark {
-        rgba(255, 255, 255, 42)
+        rgba(255, 255, 255, 40)
     } else {
-        rgba(0, 0, 0, 32)
+        rgba(0, 0, 0, 26)
     };
     frame.rounded(panel, 12.0, panel_bg);
     stroke_rounded_clean(frame, panel, 12.0, 1.0, panel_rim);
@@ -1273,18 +1322,18 @@ fn draw_settings_modal(
         mh,
     );
 
-    // Subtle lift shadow + modal window container (`radius = 14`).
-    frame.rounded(
-        Rect::new(modal.x - 2.0, modal.y + 8.0, modal.w + 4.0, modal.h + 4.0),
-        16.0,
-        rgba(0, 0, 0, if t.is_dark { 96 } else { 36 }),
-    );
-    let detail_bg = if t.is_dark { rgb(17, 19, 24) } else { rgb(246, 247, 249) };
-    let nav_bg = if t.is_dark { rgb(22, 25, 31) } else { rgb(236, 238, 242) };
+    // Multi-layer diffused lift shadow + theme-tinted Settings window (`radius = 14`).
+    draw_soft_shadow(frame, modal, 14.0, t.is_dark, true);
+    let nav_bg = t.sidebar;
+    let detail_bg = if t.is_dark {
+        t.term_bg.mix(t.sidebar, 0.52)
+    } else {
+        t.sidebar.mix(rgb(255, 255, 255), 0.55)
+    };
     let modal_rim = if t.is_dark {
         rgba(255, 255, 255, 36)
     } else {
-        rgba(0, 0, 0, 28)
+        rgba(0, 0, 0, 24)
     };
     frame.rounded(modal, 14.0, detail_bg);
     hits.items.push((modal, HitAction::SettingsNoop));
@@ -1320,8 +1369,18 @@ fn draw_settings_modal(
         let selected = state.settings_page == page;
         let hovered = is_hovered(state.hover_pos, row);
         if selected {
-            frame.rounded(row, 8.0, t.selected);
-            stroke_rounded_clean(frame, row, 8.0, 1.0, t.border);
+            let sel_bg = if t.is_dark {
+                rgba(255, 255, 255, 22)
+            } else {
+                rgb(255, 255, 255)
+            };
+            let sel_rim = if t.is_dark {
+                rgba(255, 255, 255, 28)
+            } else {
+                rgba(0, 0, 0, 20)
+            };
+            frame.rounded(row, 8.0, sel_bg);
+            stroke_rounded_clean(frame, row, 8.0, 1.0, sel_rim);
         } else if hovered {
             frame.rounded(row, 8.0, t.hover);
         }
@@ -1405,8 +1464,7 @@ fn draw_settings_modal(
 }
 
 fn draw_settings_card(frame: &mut Frame<'_>, rect: Rect, t: &Theme) {
-    let bg = if t.is_dark { rgb(24, 27, 33) } else { rgb(255, 255, 255) };
-    frame.rounded(rect, 10.0, bg);
+    frame.rounded(rect, 10.0, settings_card_bg(t));
     stroke_rounded_clean(frame, rect, 10.0, 1.0, t.border);
 }
 
@@ -1769,13 +1827,13 @@ fn draw_settings_terminal(
     frame.text(label_f, (r1.x + 14.0, text_baseline_in(frame, label_f, r1)), "终端字号", t.text, r1);
     let minus_r = Rect::new(r1.x + r1.w - 118.0, r1.y + (r1.h - 26.0) * 0.5, 26.0, 26.0);
     let plus_r = Rect::new(r1.x + r1.w - 40.0, r1.y + (r1.h - 26.0) * 0.5, 26.0, 26.0);
-    draw_action_pill(frame, state, minus_r, "−", false, hits, HitAction::SettingsFontSmaller);
+    draw_stepper_button(frame, state, minus_r, false, hits, HitAction::SettingsFontSmaller);
     let val_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let size_txt = format!("{} pt", state.config.font_size.round() as i32);
     let sw = frame.measure(val_f, &size_txt);
     let mid_x = (minus_r.x + minus_r.w + plus_r.x) * 0.5;
     frame.text(val_f, (mid_x - sw * 0.5, text_baseline_in(frame, val_f, r1)), &size_txt, t.text, r1);
-    draw_action_pill(frame, state, plus_r, "+", false, hits, HitAction::SettingsFontLarger);
+    draw_stepper_button(frame, state, plus_r, true, hits, HitAction::SettingsFontLarger);
     frame.rect(Rect::new(card1.x + 14.0, card1.y + row_h, card1.w - 28.0, 1.0), t.border);
 
     // Row 2: Line height %
@@ -1783,12 +1841,12 @@ fn draw_settings_terminal(
     frame.text(label_f, (r2.x + 14.0, text_baseline_in(frame, label_f, r2)), "行距", t.text, r2);
     let lh_minus = Rect::new(r2.x + r2.w - 118.0, r2.y + (r2.h - 26.0) * 0.5, 26.0, 26.0);
     let lh_plus = Rect::new(r2.x + r2.w - 40.0, r2.y + (r2.h - 26.0) * 0.5, 26.0, 26.0);
-    draw_action_pill(frame, state, lh_minus, "−", false, hits, HitAction::SettingsLineHeightSmaller);
+    draw_stepper_button(frame, state, lh_minus, false, hits, HitAction::SettingsLineHeightSmaller);
     let lh_txt = format!("{}%", state.config.line_height_pct);
     let lw = frame.measure(val_f, &lh_txt);
     let lh_mid = (lh_minus.x + lh_minus.w + lh_plus.x) * 0.5;
     frame.text(val_f, (lh_mid - lw * 0.5, text_baseline_in(frame, val_f, r2)), &lh_txt, t.text, r2);
-    draw_action_pill(frame, state, lh_plus, "+", false, hits, HitAction::SettingsLineHeightLarger);
+    draw_stepper_button(frame, state, lh_plus, true, hits, HitAction::SettingsLineHeightLarger);
     frame.rect(Rect::new(card1.x + 14.0, card1.y + row_h * 2.0, card1.w - 28.0, 1.0), t.border);
 
     // Row 3: Cursor style
@@ -1848,7 +1906,7 @@ fn draw_settings_terminal(
     draw_settings_card(frame, list_card, t);
     hits.font_list_rect = Some(list_card);
 
-    let font_row_h = 34.0;
+    let font_row_h = 31.0;
     let pad = 6.0;
     let inner = Rect::new(
         list_card.x + 1.0,
@@ -1860,7 +1918,12 @@ fn draw_settings_terminal(
     let content_h = pad * 2.0 + total_items as f32 * font_row_h;
     let max_scroll = (content_h - inner.h).max(0.0);
     let scroll = state.font_list_scroll.clamp(0.0, max_scroll);
-    let (cr, cg, cb) = if t.is_dark { (24u8, 27u8, 33u8) } else { (255u8, 255u8, 255u8) };
+    let card_bg = settings_card_bg(t);
+    let (cr, cg, cb) = (
+        (card_bg.r * 255.0).round() as u8,
+        (card_bg.g * 255.0).round() as u8,
+        (card_bg.b * 255.0).round() as u8,
+    );
 
     frame.within(inner, |frame| {
         for idx in 0..total_items {
@@ -2129,6 +2192,43 @@ fn draw_action_pill(
     hits.items.push((rect, action));
 }
 
+/// Circular vector `−` / `+` stepper button centered strictly on geometric `(cx, cy)`.
+fn draw_stepper_button(
+    frame: &mut Frame<'_>,
+    state: &RenderState<'_>,
+    rect: Rect,
+    is_plus: bool,
+    hits: &mut HitMap,
+    action: HitAction,
+) {
+    let t = state.theme;
+    let hovered = is_hovered(state.hover_pos, rect);
+    let r = rect.h * 0.5;
+    let bg = if hovered {
+        t.selected
+    } else if t.is_dark {
+        rgba(255, 255, 255, 18)
+    } else {
+        rgba(0, 0, 0, 10)
+    };
+    frame.rounded(rect, r, bg);
+    stroke_rounded_clean(frame, rect, r, 1.0, t.border_strong);
+
+    let cx = rect.x + rect.w * 0.5;
+    let cy = rect.y + rect.h * 0.5;
+    let half = 3.8;
+    let mut p = Path::new();
+    p.move_to(cx - half, cy).line_to(cx + half, cy);
+    if is_plus {
+        p.move_to(cx, cy - half).line_to(cx, cy + half);
+    }
+    let style = StrokeStyle::new(1.35)
+        .cap(LineCap::Round)
+        .join(LineJoin::Round);
+    frame.stroke_path(&p, style, t.text, rect);
+    hits.items.push((rect, action));
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Icon {
     Sidebar,
@@ -2237,10 +2337,17 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
             }
         }
         Icon::Palette => {
-            p.arc((cx, cy), 5.0, 0.0, std::f32::consts::TAU);
-            p.arc((cx - 1.6, cy - 1.4), 0.7, 0.0, std::f32::consts::TAU);
-            p.arc((cx + 1.8, cy - 1.2), 0.7, 0.0, std::f32::consts::TAU);
-            p.arc((cx - 1.4, cy + 1.6), 0.7, 0.0, std::f32::consts::TAU);
+            // Clean painter's palette ring + 4 pigment dots along upper arc.
+            p.arc((cx, cy), 5.3, 0.0, std::f32::consts::TAU);
+            frame.stroke_path(&p, style, color, rect);
+            for (dx, dy) in [(-2.4_f32, 0.6_f32), (-1.4, -2.0), (1.4, -2.0), (2.4, 0.6)] {
+                frame.rounded(
+                    Rect::new(cx + dx - 0.95, cy + dy - 0.95, 1.9, 1.9),
+                    0.95,
+                    color,
+                );
+            }
+            return;
         }
         Icon::Command => {
             add_rect_path(&mut p, cx - 2.2, cy - 2.2, 4.4, 4.4);
@@ -2259,13 +2366,14 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
             }
         }
         Icon::Moon => {
-            p.move_to(cx + 2.0, cy - 5.0)
-                .line_to(cx - 2.5, cy - 3.0)
-                .line_to(cx - 4.0, cy + 1.0)
-                .line_to(cx - 1.5, cy + 4.5)
-                .line_to(cx + 3.5, cy + 4.0)
-                .line_to(cx + 0.8, cy + 1.2)
-                .line_to(cx + 0.8, cy - 2.2)
+            // Smooth geometric cubic-Bezier crescent moon (replaces jagged polygon).
+            let r = 5.0_f32;
+            let k = 0.552_284_7_f32 * r;
+            p.move_to(cx, cy - r)
+                .cubic_to(cx - k, cy - r, cx - r, cy - k, cx - r, cy)
+                .cubic_to(cx - r, cy + k, cx - k, cy + r, cx, cy + r)
+                .cubic_to(cx + k, cy + r, cx + r, cy + k, cx + r, cy)
+                .cubic_to(cx + 1.4, cy + 1.8, cx - 1.8, cy - 1.4, cx, cy - r)
                 .close();
         }
     }

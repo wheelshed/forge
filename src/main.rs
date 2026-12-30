@@ -60,9 +60,11 @@ fn main() {
                     std::process::exit(2);
                 };
                 let mut theme = ThemeMode::Dark;
+                let mut theme_id: Option<String> = None;
                 let mut settings = false;
                 let mut settings_page = SettingsPage::Themes;
                 let mut show_menu = false;
+                let mut collapsed = false;
                 let mut j = i + 2;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -72,6 +74,12 @@ fn main() {
                                     "light" => ThemeMode::Light,
                                     _ => ThemeMode::Dark,
                                 };
+                                j += 1;
+                            }
+                        }
+                        "--theme-id" => {
+                            if let Some(v) = args.get(j + 1) {
+                                theme_id = Some(v.clone());
                                 j += 1;
                             }
                         }
@@ -90,13 +98,20 @@ fn main() {
                             }
                         }
                         "--menu" => show_menu = true,
+                        "--collapsed" => collapsed = true,
                         _ => {}
                     }
                     j += 1;
                 }
-                if let Err(err) =
-                    dump_screenshot(PathBuf::from(out), theme, settings, settings_page, show_menu)
-                {
+                if let Err(err) = dump_screenshot(
+                    PathBuf::from(out),
+                    theme,
+                    theme_id.as_deref(),
+                    settings,
+                    settings_page,
+                    show_menu,
+                    collapsed,
+                ) {
                     eprintln!("[forge] 截屏失败: {err}");
                     std::process::exit(1);
                 }
@@ -130,14 +145,24 @@ fn print_help() {
 fn dump_screenshot(
     out: PathBuf,
     mode: ThemeMode,
+    theme_id: Option<&str>,
     settings_open: bool,
     settings_page: SettingsPage,
     show_menu: bool,
+    collapsed: bool,
 ) -> Result<(), String> {
-    let config = Config {
+    let mut config = Config {
         theme: mode,
+        sidebar_visible: !collapsed,
         ..Config::default()
     };
+    if let Some(id) = theme_id {
+        if mode == ThemeMode::Light {
+            config.light_theme = id.to_string();
+        } else {
+            config.dark_theme = id.to_string();
+        }
+    }
     let fonts = build_font_set(&config.font_family);
     let system_dark = mode != ThemeMode::Light;
     let theme = config.active_theme(system_dark);
