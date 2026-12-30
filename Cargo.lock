@@ -597,7 +597,6 @@ dependencies = [
  "arboard",
  "cpui-render",
  "dirs",
- "encoding_rs",
  "libc",
  "png",
  "serde",

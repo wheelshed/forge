@@ -28,8 +28,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use zed_xim::x11rb::{HasConnection, X11rbClient};
 use zed_xim::{
-    AttributeName, CaretDirection, CaretStyle, Client, ClientError, ClientHandler, CommitData,
-    Feedback, ForwardEventFlag, InputStyle, Point, PreeditDrawStatus,
+    AttributeName, CaretDirection, CaretStyle, Client, ClientError, ClientHandler, Feedback,
+    ForwardEventFlag, InputStyle, Point, PreeditDrawStatus,
 };
 
 use crate::pty::UserEvent;
@@ -107,16 +107,10 @@ impl ClientHandler<XimClient> for Handler {
         input_method_id: u16,
     ) -> Result<(), ClientError> {
         self.im_id = Some(input_method_id);
-        let preedit_attrs = client
-            .build_ic_attributes()
-            .push(
-                AttributeName::SpotLocation,
-                Point {
-                    x: self.spot.0,
-                    y: self.spot.1,
-                },
-            )
-            .build();
+        let spot = Point {
+            x: self.spot.0,
+            y: self.spot.1,
+        };
         let attrs = client
             .build_ic_attributes()
             .push(
@@ -125,7 +119,9 @@ impl ClientHandler<XimClient> for Handler {
             )
             .push(AttributeName::ClientWindow, self.window)
             .push(AttributeName::FocusWindow, self.window)
-            .push(AttributeName::PreeditAttributes, preedit_attrs)
+            .nested_list(AttributeName::PreeditAttributes, |b| {
+                b.push(AttributeName::SpotLocation, spot);
+            })
             .build();
         client.create_ic(input_method_id, attrs)
     }
@@ -148,12 +144,8 @@ impl ClientHandler<XimClient> for Handler {
         _client: &mut XimClient,
         _input_method_id: u16,
         _input_context_id: u16,
-        data: CommitData,
+        text: &str,
     ) -> Result<(), ClientError> {
-        let text = match data {
-            CommitData::Chars(s) | CommitData::Both { chars: s, .. } => s,
-            CommitData::KeySym(_, _) => String::new(),
-        };
         if self.composing {
             self.composing = false;
             self.preedit.clear();
@@ -161,7 +153,7 @@ impl ClientHandler<XimClient> for Handler {
             self.events.push_back(XimEvent::Ime(Ime::Preedit(String::new(), None)));
         }
         if !text.is_empty() {
-            self.events.push_back(XimEvent::Ime(Ime::Commit(text)));
+            self.events.push_back(XimEvent::Ime(Ime::Commit(text.to_string())));
         }
         Ok(())
     }
@@ -401,21 +393,18 @@ impl XimConn {
         let (Some(im), Some(ic)) = (self.handler.im_id, self.handler.ic_id) else {
             return Ok(());
         };
-        let preedit_attrs = self
-            .client
-            .build_ic_attributes()
-            .push(
-                AttributeName::SpotLocation,
-                Point {
-                    x: spot.0,
-                    y: spot.1,
-                },
-            )
-            .build();
         let attrs = self
             .client
             .build_ic_attributes()
-            .push(AttributeName::PreeditAttributes, preedit_attrs)
+            .nested_list(AttributeName::PreeditAttributes, |b| {
+                b.push(
+                    AttributeName::SpotLocation,
+                    Point {
+                        x: spot.0,
+                        y: spot.1,
+                    },
+                );
+            })
             .build();
         self.client.set_ic_values(im, ic, attrs)?;
         let _ = self.client.conn().flush();
