@@ -1,0 +1,950 @@
+//! Main `winit` application handler integrating `cpui-render`, `Workspace`,
+//! Linux X11 Fcitx `zed-xim`, clipboard, and built-in GitHub self-updater.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::index::Side;
+use alacritty_terminal::selection::SelectionType;
+use alacritty_terminal::term::TermMode;
+use cpui_render::{Rect, Renderer};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
+
+use crate::config::{Config, UpdateMode};
+use crate::fonts::build_font_set;
+use crate::install::detect_install_kind;
+use crate::keys::{encode_key, encode_paste};
+use crate::panes::{Axis, DividerHit, PaneId, Toward};
+use crate::pty::{SpawnGrid, UserEvent};
+use crate::render::{
+    HitAction, HitMap, OUTER_GAP, RenderState, draw_window, grid_dimensions, share_from_pointer,
+};
+use crate::updater::{UpdateState, Updater};
+use crate::workspace::{Workspace, default_cwd};
+
+const BLINK_INTERVAL: Duration = Duration::from_millis(750);
+
+pub fn run() -> Result<(), String> {
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|e| format!("无法创建事件循环: {e}"))?;
+    let proxy = event_loop.create_proxy();
+    let mut app = ForgeApp::new(proxy);
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("事件循环异常: {e}"))?;
+    Ok(())
+}
+
+struct ForgeApp {
+    proxy: EventLoopProxy<UserEvent>,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    config: Config,
+    workspace: Workspace,
+    updater: Updater,
+    hits: HitMap,
+    modifiers: ModifiersState,
+    hover_pos: Option<(f32, f32)>,
+    dragging_divider: Option<DividerHit>,
+    selecting_pane: Option<(PaneId, Rect)>,
+    last_click: Option<(Instant, (f32, f32), u8)>,
+    preedit: String,
+    preedit_caret: usize,
+    settings_open: bool,
+    window_focused: bool,
+    cursor_visible: bool,
+    next_blink: Option<Instant>,
+    need_redraw: bool,
+    need_resize_sync: bool,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    xim_active: bool,
+}
+
+impl ForgeApp {
+    fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        let config = Config::load();
+        let updater = Updater::new(detect_install_kind());
+        Self {
+            proxy,
+            window: None,
+            renderer: None,
+            config,
+            workspace: Workspace::new(),
+            updater,
+            hits: HitMap::default(),
+            modifiers: ModifiersState::empty(),
+            hover_pos: None,
+            dragging_divider: None,
+            selecting_pane: None,
+            last_click: None,
+            preedit: String::new(),
+            preedit_caret: 0,
+            settings_open: false,
+            window_focused: true,
+            cursor_visible: true,
+            next_blink: None,
+            need_redraw: true,
+            need_resize_sync: true,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            xim_active: false,
+        }
+    }
+
+    fn request_redraw(&mut self) {
+        self.need_redraw = true;
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn reset_blink(&mut self) {
+        self.cursor_visible = true;
+        self.next_blink = if self.config.cursor_blink && self.window_focused {
+            Some(Instant::now() + BLINK_INTERVAL)
+        } else {
+            None
+        };
+    }
+
+    fn trigger_auto_update_check(&mut self) {
+        let proxy = self.proxy.clone();
+        self.updater
+            .maybe_auto_check(self.config.proxy.clone(), move || {
+                let _ = proxy.send_event(UserEvent::UpdaterTick);
+            });
+    }
+
+    fn default_grid_size(&self) -> SpawnGrid {
+        let cw = self.hits.cell_w.max(8.0);
+        let lh = self.hits.line_h.max(16.0);
+        let area = if self.hits.workspace_area.w > 40.0 {
+            self.hits.workspace_area
+        } else {
+            Rect::new(0.0, 0.0, 900.0, 680.0)
+        };
+        let (cols, rows) = grid_dimensions(area, cw, lh);
+        SpawnGrid {
+            cols,
+            rows,
+            cell_w: cw.round() as u16,
+            cell_h: lh.round() as u16,
+        }
+    }
+
+    fn spawn_new_tab(&mut self) {
+        let grid = self.default_grid_size();
+        let cwd = self
+            .workspace
+            .active_pane_mut()
+            .map(|p| {
+                p.refresh_cwd();
+                p.cwd.clone()
+            })
+            .unwrap_or_else(default_cwd);
+        if let Err(err) = self
+            .workspace
+            .spawn_tab(&self.config, cwd, grid, self.proxy.clone())
+        {
+            eprintln!("[forge] {err}");
+        }
+        self.need_resize_sync = true;
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    fn split_pane(&mut self, pane_id: PaneId, axis: Axis) {
+        let grid = self.default_grid_size();
+        if let Err(err) = self
+            .workspace
+            .split_pane(pane_id, axis, &self.config, grid, self.proxy.clone())
+        {
+            eprintln!("[forge] {err}");
+        }
+        self.need_resize_sync = true;
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    fn sync_pane_sizes(&mut self) {
+        let Some(tab) = self.workspace.active_tab() else {
+            return;
+        };
+        let area = self.hits.workspace_area;
+        if area.w < 40.0 || area.h < 40.0 {
+            return;
+        }
+        let cw = self.hits.cell_w.max(6.0);
+        let lh = self.hits.line_h.max(12.0);
+        let rects = if let Some(zoom_id) = tab.zoomed {
+            vec![(zoom_id, area)]
+        } else {
+            tab.layout.layout(area, OUTER_GAP).0
+        };
+        for (id, card) in rects {
+            let (cols, rows) = grid_dimensions(card, cw, lh);
+            if let Some(pane) = self.workspace.panes.get_mut(&id) {
+                pane.resize(cols, rows, cw.round() as u16, lh.round() as u16);
+            }
+        }
+        self.need_resize_sync = false;
+    }
+
+    fn sync_ime_spot(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let Some(cursor_rect) = self.hits.active_cursor_rect else {
+            return;
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.xim_active = crate::x11::xim::sync_spot(window, &self.proxy, cursor_rect);
+            if self.xim_active {
+                return;
+            }
+        }
+        window.set_ime_allowed(!self.settings_open);
+        window.set_ime_cursor_area(
+            LogicalPosition::new(cursor_rect.x as f64, cursor_rect.y as f64),
+            LogicalSize::new(cursor_rect.w.max(2.0) as f64, cursor_rect.h.max(16.0) as f64),
+        );
+    }
+
+    fn copy_selection(&self) {
+        let Some(pane) = self.workspace.active_pane() else {
+            return;
+        };
+        let Some(text) = pane.selection_to_string() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set_text(text);
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Ok(mut cb) = arboard::Clipboard::new() else {
+            return;
+        };
+        let Ok(text) = cb.get_text() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        if let Some(pane) = self.workspace.active_pane() {
+            let bracketed = pane.mode().contains(TermMode::BRACKETED_PASTE);
+            pane.scroll_to_bottom();
+            pane.write_bytes(encode_paste(&text, bracketed));
+        }
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    fn adjust_font_size(&mut self, delta: f32) {
+        self.config.font_size = (self.config.font_size + delta).clamp(9.0, 32.0);
+        let _ = self.config.save();
+        self.need_resize_sync = true;
+        self.request_redraw();
+    }
+
+    fn set_theme(&mut self, mode: crate::theme::ThemeMode) {
+        self.config.theme = mode;
+        let _ = self.config.save();
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_background(mode.palette().bg);
+        }
+        self.request_redraw();
+    }
+
+    fn handle_action(&mut self, action: HitAction, event_loop: &ActiveEventLoop) {
+        match action {
+            HitAction::ToggleSidebar => {
+                self.config.sidebar_visible = !self.config.sidebar_visible;
+                let _ = self.config.save();
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::NewTab => self.spawn_new_tab(),
+            HitAction::SelectTab(idx) => {
+                self.workspace.select_tab(idx);
+                self.need_resize_sync = true;
+                self.reset_blink();
+                self.request_redraw();
+            }
+            HitAction::CloseTab(idx) => {
+                if self.workspace.close_tab(idx) {
+                    event_loop.exit();
+                    return;
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::ToggleTheme => self.set_theme(self.config.theme.toggle()),
+            HitAction::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                if self.settings_open {
+                    self.trigger_auto_update_check();
+                }
+                self.request_redraw();
+            }
+            HitAction::PaneBody(id) => {
+                self.workspace.focus_pane(id);
+                self.reset_blink();
+                self.request_redraw();
+            }
+            HitAction::PaneSplitRight(id) => self.split_pane(id, Axis::Horizontal),
+            HitAction::PaneSplitDown(id) => self.split_pane(id, Axis::Vertical),
+            HitAction::PaneZoom(id) => {
+                self.workspace.toggle_zoom(id);
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::PaneClose(id) => {
+                if self.workspace.close_pane(id) {
+                    event_loop.exit();
+                    return;
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::SettingsClose => {
+                self.settings_open = false;
+                self.request_redraw();
+            }
+            HitAction::SettingsNoop => {}
+            HitAction::SettingsTheme(mode) => self.set_theme(mode),
+            HitAction::SettingsFontSmaller => self.adjust_font_size(-1.0),
+            HitAction::SettingsFontLarger => self.adjust_font_size(1.0),
+            HitAction::SettingsToggleBlink => {
+                self.config.cursor_blink = !self.config.cursor_blink;
+                let _ = self.config.save();
+                self.reset_blink();
+                self.request_redraw();
+            }
+            HitAction::SettingsUpdateMode(mode) => {
+                if mode == UpdateMode::Auto && !self.updater.supports_silent_auto() {
+                    self.config.update_mode = UpdateMode::Prompt;
+                } else {
+                    self.config.update_mode = mode;
+                }
+                let _ = self.config.save();
+                self.request_redraw();
+            }
+            HitAction::SettingsUpdateAction => {
+                let state = self.updater.state.clone();
+                match state {
+                    UpdateState::Idle | UpdateState::UpToDate | UpdateState::Error(_) => {
+                        let proxy = self.proxy.clone();
+                        self.updater
+                            .start_check(self.config.proxy.clone(), move || {
+                                let _ = proxy.send_event(UserEvent::UpdaterTick);
+                            });
+                        self.request_redraw();
+                    }
+                    UpdateState::Available(info) => {
+                        let proxy = self.proxy.clone();
+                        self.updater
+                            .start_download(info, self.config.proxy.clone(), move || {
+                                let _ = proxy.send_event(UserEvent::UpdaterTick);
+                            });
+                        self.request_redraw();
+                    }
+                    UpdateState::ReadyToRestart(_) => {
+                        crate::updater::request_relaunch();
+                        event_loop.exit();
+                    }
+                    UpdateState::Checking | UpdateState::Downloading(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Handles global app shortcuts before forwarding keys to IME or PTY.
+    fn try_handle_shortcut(
+        &mut self,
+        event: &KeyEvent,
+        mods: ModifiersState,
+        event_loop: &ActiveEventLoop,
+    ) -> bool {
+        let ctrl = mods.control_key();
+        let shift = mods.shift_key();
+        let alt = mods.alt_key();
+        let cmd = mods.super_key();
+
+        if self.settings_open {
+            if event.logical_key == Key::Named(NamedKey::Escape) {
+                self.settings_open = false;
+                self.request_redraw();
+                return true;
+            }
+            return true;
+        }
+
+        // Ctrl+Tab / Ctrl+Shift+Tab switch tabs.
+        if ctrl && !alt && !cmd && event.logical_key == Key::Named(NamedKey::Tab) {
+            let n = self.workspace.tabs.len();
+            if n > 1 {
+                let next = if shift {
+                    (self.workspace.active_tab + n - 1) % n
+                } else {
+                    (self.workspace.active_tab + 1) % n
+                };
+                self.workspace.select_tab(next);
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            return true;
+        }
+
+        // Shift+PageUp / Shift+PageDown scroll history.
+        if shift && !ctrl && !alt && !cmd {
+            match event.logical_key {
+                Key::Named(NamedKey::PageUp) => {
+                    if let Some(p) = self.workspace.active_pane() {
+                        let step = (p.rows / 2).max(1) as i32;
+                        p.scroll_lines(step);
+                    }
+                    self.request_redraw();
+                    return true;
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    if let Some(p) = self.workspace.active_pane() {
+                        let step = (p.rows / 2).max(1) as i32;
+                        p.scroll_lines(-step);
+                    }
+                    self.request_redraw();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // Alt+Arrow or Ctrl+Shift+Arrow moves focus between split panes.
+        if (alt && !ctrl && !cmd) || (ctrl && shift && !alt && !cmd) {
+            let dir = match event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => Some(Toward::Left),
+                Key::Named(NamedKey::ArrowRight) => Some(Toward::Right),
+                Key::Named(NamedKey::ArrowUp) => Some(Toward::Up),
+                Key::Named(NamedKey::ArrowDown) => Some(Toward::Down),
+                _ => None,
+            };
+            if let Some(toward) = dir {
+                self.workspace
+                    .focus_neighbor(self.hits.workspace_area, OUTER_GAP, toward);
+                self.reset_blink();
+                self.request_redraw();
+                return true;
+            }
+        }
+
+        let linux_shortcut = ctrl && shift && !alt && !cmd;
+        let mac_shortcut = cmd && !ctrl && !alt;
+
+        if let Key::Character(raw) = &event.logical_key {
+            let ch = raw.to_ascii_lowercase();
+            // Settings: Ctrl+, or Cmd+,
+            if ch == "," && ((ctrl && !alt) || mac_shortcut) {
+                self.handle_action(HitAction::ToggleSettings, event_loop);
+                return true;
+            }
+            // Font zoom: Ctrl+=/Ctrl+-/Ctrl+0 or Cmd+=/Cmd+-/Cmd+0
+            if (ctrl && !alt && !shift) || mac_shortcut {
+                match ch.as_str() {
+                    "=" | "+" => {
+                        self.adjust_font_size(1.0);
+                        return true;
+                    }
+                    "-" => {
+                        self.adjust_font_size(-1.0);
+                        return true;
+                    }
+                    "0" => {
+                        self.config.font_size = 14.0;
+                        let _ = self.config.save();
+                        self.need_resize_sync = true;
+                        self.request_redraw();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if linux_shortcut || (mac_shortcut && !shift) {
+                match ch.as_str() {
+                    "t" => {
+                        self.spawn_new_tab();
+                        return true;
+                    }
+                    "w" => {
+                        if let Some(id) = self.workspace.active_pane_id() {
+                            self.handle_action(HitAction::PaneClose(id), event_loop);
+                        }
+                        return true;
+                    }
+                    "d" => {
+                        if let Some(id) = self.workspace.active_pane_id() {
+                            self.split_pane(id, Axis::Horizontal);
+                        }
+                        return true;
+                    }
+                    "e" if linux_shortcut => {
+                        if let Some(id) = self.workspace.active_pane_id() {
+                            self.split_pane(id, Axis::Vertical);
+                        }
+                        return true;
+                    }
+                    "z" => {
+                        if let Some(id) = self.workspace.active_pane_id() {
+                            self.handle_action(HitAction::PaneZoom(id), event_loop);
+                        }
+                        return true;
+                    }
+                    "b" => {
+                        self.handle_action(HitAction::ToggleSidebar, event_loop);
+                        return true;
+                    }
+                    "c" => {
+                        self.copy_selection();
+                        return true;
+                    }
+                    "v" => {
+                        self.paste_clipboard();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            // macOS Cmd+Shift+D splits down (matching Rex / Ghostty).
+            if mac_shortcut && shift && ch == "d" {
+                if let Some(id) = self.workspace.active_pane_id() {
+                    self.split_pane(id, Axis::Vertical);
+                }
+                return true;
+            }
+            // Alt+1..9 or Cmd+1..9 jump directly to tab.
+            if ((alt && !ctrl && !cmd) || (mac_shortcut && !shift))
+                && let Some(digit) = ch.chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&digit)
+            {
+                let idx = (digit - 1) as usize;
+                if idx < self.workspace.tabs.len() {
+                    self.workspace.select_tab(idx);
+                    self.need_resize_sync = true;
+                    self.request_redraw();
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    fn dispatch_terminal_key(&mut self, event: &KeyEvent, mods: ModifiersState) {
+        let Some(pane) = self.workspace.active_pane() else {
+            return;
+        };
+        let app_cursor = pane.mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = encode_key(event, mods, app_cursor) {
+            pane.clear_selection();
+            pane.scroll_to_bottom();
+            pane.write_bytes(bytes);
+            self.reset_blink();
+            self.request_redraw();
+        }
+    }
+
+    fn handle_ime(&mut self, ime: Ime) {
+        match ime {
+            Ime::Preedit(text, cursor) => {
+                self.preedit = text;
+                self.preedit_caret = cursor.map_or(self.preedit.len(), |(start, _)| start);
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Ime::Commit(text) => {
+                self.preedit.clear();
+                self.preedit_caret = 0;
+                if !text.is_empty()
+                    && let Some(pane) = self.workspace.active_pane()
+                {
+                    pane.clear_selection();
+                    pane.scroll_to_bottom();
+                    pane.write_bytes(text.into_bytes());
+                }
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Ime::Enabled | Ime::Disabled => {}
+        }
+    }
+
+    fn pointer_to_cell(&self, grid: Rect, x: f32, y: f32) -> (usize, usize, Side) {
+        let cw = self.hits.cell_w.max(1.0);
+        let lh = self.hits.line_h.max(1.0);
+        let rel_x = (x - grid.x).max(0.0);
+        let rel_y = (y - grid.y).max(0.0);
+        let col = (rel_x / cw).floor() as usize;
+        let row = (rel_y / lh).floor() as usize;
+        let frac = (rel_x / cw) - col as f32;
+        let side = if frac < 0.5 { Side::Left } else { Side::Right };
+        (col, row, side)
+    }
+
+    fn render(&mut self) {
+        if self.need_resize_sync {
+            self.sync_pane_sizes();
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let theme = self.config.theme.palette();
+        let state = RenderState {
+            workspace: &self.workspace,
+            config: &self.config,
+            theme,
+            update_state: &self.updater.state,
+            supports_silent_auto: self.updater.supports_silent_auto(),
+            hover_pos: self.hover_pos,
+            cursor_visible: self.cursor_visible,
+            preedit: &self.preedit,
+            preedit_caret: self.preedit_caret,
+            settings_open: self.settings_open,
+            window_focused: self.window_focused,
+        };
+        let mut hits = HitMap::default();
+        renderer.draw(|frame| {
+            hits = draw_window(frame, &state);
+        });
+        let size_changed =
+            (self.hits.workspace_area.w - hits.workspace_area.w).abs() > 0.5
+                || (self.hits.workspace_area.h - hits.workspace_area.h).abs() > 0.5
+                || (self.hits.cell_w - hits.cell_w).abs() > 0.01;
+        self.hits = hits;
+        self.need_redraw = false;
+
+        if size_changed {
+            self.sync_pane_sizes();
+            self.request_redraw();
+        }
+        self.sync_ime_spot();
+    }
+}
+
+impl ApplicationHandler<UserEvent> for ForgeApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = WindowAttributes::default()
+            .with_title("Forge")
+            .with_inner_size(LogicalSize::new(1120.0, 740.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0));
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(err) => {
+                eprintln!("[forge] 创建窗口失败: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        window.set_ime_allowed(true);
+
+        let fonts = build_font_set(&self.config.font_family);
+        let bg = self.config.theme.palette().bg;
+        let renderer = match Renderer::new(window.clone(), bg, &fonts) {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("[forge] 初始化渲染器失败: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.spawn_new_tab();
+        self.trigger_auto_update_check();
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::PtyWake(pane_id) => {
+                if let Some(p) = self.workspace.panes.get_mut(&pane_id) {
+                    p.refresh_cwd();
+                }
+                self.request_redraw();
+            }
+            UserEvent::PtyTitle(pane_id, title) => {
+                if let Some(p) = self.workspace.panes.get_mut(&pane_id) {
+                    p.title = title;
+                    p.refresh_cwd();
+                }
+                self.request_redraw();
+            }
+            UserEvent::PtyExit(pane_id) => {
+                if self.workspace.close_pane(pane_id) {
+                    event_loop.exit();
+                    return;
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            UserEvent::PtyClipboardStore(text) => {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let _ = cb.set_text(text);
+                }
+            }
+            UserEvent::UpdaterTick => {
+                let auto_dl = self.config.update_mode == UpdateMode::Auto;
+                let proxy = self.proxy.clone();
+                if self.updater.poll(auto_dl, &self.config.proxy, move || {
+                    let p = proxy.clone();
+                    Box::new(move || {
+                        let _ = p.send_event(UserEvent::UpdaterTick);
+                    })
+                }) {
+                    self.request_redraw();
+                }
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            UserEvent::XimWake => {
+                for ev in crate::x11::xim::drain_events() {
+                    match ev {
+                        crate::x11::xim::XimEvent::Ime(ime) => self.handle_ime(ime),
+                        crate::x11::xim::XimEvent::Key(ke, mods) => {
+                            self.dispatch_terminal_key(&ke, mods);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_size) => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.resize();
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.resize();
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(w) = &self.window {
+                    crate::x11::xim::set_focus(w, focused);
+                }
+                if focused {
+                    self.trigger_auto_update_check();
+                }
+                self.reset_blink();
+                self.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
+            WindowEvent::Ime(ime) => {
+                self.handle_ime(ime);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state != ElementState::Pressed {
+                    return;
+                }
+                if self.try_handle_shortcut(&event, self.modifiers, event_loop) {
+                    return;
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if self.xim_active
+                    && let Some(w) = &self.window
+                    && crate::x11::xim::forward_key(w, &event, self.modifiers)
+                {
+                    return;
+                }
+                self.dispatch_terminal_key(&event, self.modifiers);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |w| w.scale_factor() as f32);
+                let x = position.x as f32 / scale;
+                let y = position.y as f32 / scale;
+                self.hover_pos = Some((x, y));
+
+                if let Some(div) = self.dragging_divider {
+                    let share = share_from_pointer(div, x, y);
+                    self.workspace.resize_divider(div.key, share);
+                    self.need_resize_sync = true;
+                    self.request_redraw();
+                    return;
+                }
+
+                if let Some((pane_id, grid)) = self.selecting_pane {
+                    let (col, row, side) = self.pointer_to_cell(grid, x, y);
+                    if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                        pane.update_selection(col, row, side);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+
+                if let Some(w) = &self.window {
+                    let icon = if !self.settings_open {
+                        if let Some(div) = self.hits.hit_divider(x, y) {
+                            match div.axis {
+                                Axis::Horizontal => CursorIcon::ColResize,
+                                Axis::Vertical => CursorIcon::RowResize,
+                            }
+                        } else if self.hits.pane_grid_at(x, y).is_some_and(|(_, g)| {
+                            x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + g.h
+                        }) {
+                            CursorIcon::Text
+                        } else if self.hits.hit_action(x, y).is_some() {
+                            CursorIcon::Pointer
+                        } else {
+                            CursorIcon::Default
+                        }
+                    } else {
+                        CursorIcon::Default
+                    };
+                    w.set_cursor(icon);
+                }
+                self.request_redraw();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.hover_pos = None;
+                self.request_redraw();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let Some((x, y)) = self.hover_pos else {
+                    return;
+                };
+                if button == MouseButton::Left {
+                    match state {
+                        ElementState::Pressed => {
+                            if !self.settings_open
+                                && let Some(div) = self.hits.hit_divider(x, y)
+                            {
+                                self.dragging_divider = Some(div);
+                                return;
+                            }
+                            if let Some(action) = self.hits.hit_action(x, y) {
+                                if let HitAction::PaneBody(pane_id) = action {
+                                    self.workspace.focus_pane(pane_id);
+                                    if let Some((_, grid)) = self.hits.pane_grid_at(x, y)
+                                        && y >= grid.y
+                                    {
+                                        let now = Instant::now();
+                                        let clicks = match self.last_click {
+                                            Some((t, (lx, ly), n))
+                                                if now.duration_since(t)
+                                                    < Duration::from_millis(380)
+                                                    && (lx - x).hypot(ly - y) < 6.0 =>
+                                            {
+                                                (n % 3) + 1
+                                            }
+                                            _ => 1,
+                                        };
+                                        self.last_click = Some((now, (x, y), clicks));
+                                        let kind = match clicks {
+                                            2 => SelectionType::Semantic,
+                                            3 => SelectionType::Lines,
+                                            _ => SelectionType::Simple,
+                                        };
+                                        let (col, row, side) = self.pointer_to_cell(grid, x, y);
+                                        if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                                            pane.start_selection(col, row, side, kind);
+                                        }
+                                        self.selecting_pane = Some((pane_id, grid));
+                                    }
+                                    self.reset_blink();
+                                    self.request_redraw();
+                                } else {
+                                    self.handle_action(action, event_loop);
+                                }
+                            }
+                        }
+                        ElementState::Released => {
+                            self.dragging_divider = None;
+                            self.selecting_pane = None;
+                        }
+                    }
+                } else if button == MouseButton::Middle && state == ElementState::Pressed {
+                    self.paste_clipboard();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.settings_open {
+                    return;
+                }
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (y * 3.0).round() as i32,
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        (pos.y as f32 / self.hits.line_h.max(12.0)).round() as i32
+                    }
+                };
+                if lines == 0 {
+                    return;
+                }
+                let target_id = self
+                    .hover_pos
+                    .and_then(|(x, y)| self.hits.pane_grid_at(x, y).map(|(id, _)| id))
+                    .or_else(|| self.workspace.active_pane_id());
+                if let Some(id) = target_id
+                    && let Some(pane) = self.workspace.panes.get(&id)
+                {
+                    pane.scroll_lines(lines);
+                    self.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.config.cursor_blink
+            && self.window_focused
+            && let Some(deadline) = self.next_blink
+        {
+            let now = Instant::now();
+            if now >= deadline {
+                self.cursor_visible = !self.cursor_visible;
+                self.next_blink = Some(now + BLINK_INTERVAL);
+                self.request_redraw();
+            }
+            if let Some(next) = self.next_blink {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                return;
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+}

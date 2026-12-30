@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check-linux:
+    name: Check, clippy & test (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux fontconfig / X11 headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxkbcommon-dev
+
+      - name: Clippy & tests
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test

@@ -1,0 +1,32 @@
+[package]
+name = "forge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "MIT"
+description = "Minimal pure-CPU-rendered terminal emulator with Rex-inspired split cards and Fcitx IME support."
+repository = "https://github.com/wheelshed/forge"
+
+[dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
+arboard = { version = "3", default-features = false }
+cpui-render = "0.4.3"
+dirs = "6"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+unicode-width = "0.2"
+winit = "0.30"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+encoding_rs = "0.8"
+x11rb = { version = "0.13", default-features = false }
+zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

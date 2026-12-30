@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 (glibc 2.28+ tar.gz & RPM)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux fontconfig / X11 dev headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxkbcommon-dev
+
+      - name: Install cargo-zigbuild and zig (via PyPI)
+        run: |
+          python3 -m venv "$HOME/.zigbuild"
+          "$HOME/.zigbuild/bin/pip" install --no-cache-dir cargo-zigbuild ziglang
+          printf '#!/bin/sh\nexec "%s/.zigbuild/bin/python" -m ziglang "$@"\n' "$HOME" > "$HOME/.zigbuild/bin/zig"
+          chmod +x "$HOME/.zigbuild/bin/zig"
+          echo "$HOME/.zigbuild/bin" >> "$GITHUB_PATH"
+          "$HOME/.zigbuild/bin/zig" version
+
+      - name: Build release binary targeting glibc 2.28
+        run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.28
+
+      - name: Verify max GLIBC symbol version <= 2.28
+        run: |
+          BIN="target/x86_64-unknown-linux-gnu/release/forge"
+          echo "Required GLIBC versions:"
+          VERSIONS=$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV)
+          echo "$VERSIONS"
+          MAX=$(echo "$VERSIONS" | tail -n 1 | sed 's/GLIBC_//')
+          echo "Max GLIBC version: $MAX"
+          python3 -c "
+          v = tuple(int(x) for x in '$MAX'.split('.'))
+          assert v <= (2, 28, 999), f'GLIBC {v} exceeds 2.28!'
+          print('OK: compatible with glibc 2.28+')
+          "
+
+      - name: Package tarball and RPM
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "Packaging Forge v$VERSION"
+
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/forge dist/forge
+          tar -czf forge-linux-x86_64.tar.gz -C dist forge
+          sha256sum forge-linux-x86_64.tar.gz > forge-linux-x86_64.tar.gz.sha256
+
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz" \
+            | tar -xz -C /tmp nfpm
+          VERSION="$VERSION" /tmp/nfpm package --config nfpm.yaml --packager rpm --target forge-linux-x86_64.rpm
+          sha256sum forge-linux-x86_64.rpm > forge-linux-x86_64.rpm.sha256
+
+      - name: Verify RPM installation on AlmaLinux 8 (el8 / glibc 2.28)
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          docker run --rm -v "$PWD:/work:ro" almalinux:8 bash -euc '
+            dnf -y -q install /work/forge-linux-x86_64.rpm >/dev/null
+            test "$(rpm -q --qf "%{VERSION}" forge)" = "$1"
+            test "$(forge --version)" = "forge $1"
+            test -f /usr/share/applications/io.github.wheelshed.forge.desktop
+            test -f /usr/share/icons/hicolor/scalable/apps/io.github.wheelshed.forge.svg
+            echo "OK: RPM verified cleanly on AlmaLinux 8 (glibc 2.28)"
+          ' bash "$VERSION"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: forge-linux-x86_64
+          path: |
+            forge-linux-x86_64.tar.gz
+            forge-linux-x86_64.tar.gz.sha256
+            forge-linux-x86_64.rpm
+            forge-linux-x86_64.rpm.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ASSETS=(
+            forge-linux-x86_64.tar.gz
+            forge-linux-x86_64.tar.gz.sha256
+            forge-linux-x86_64.rpm
+            forge-linux-x86_64.rpm.sha256
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Forge $TAG" \
+              --generate-notes
+          fi
