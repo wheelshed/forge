@@ -39,11 +39,29 @@ const TYPE_TITLE: f32 = 15.0; // settings page heading, theme preview `Aa`
 const FORM_ROW_H: f32 = 40.0;
 const FORM_ROW_TALL_H: f32 = 52.0;
 
-/// Optical vertical baseline inside `rect` computed from real font metrics (`ascent` / `descent`),
-/// keeping mixed CJK + Latin text centered across macOS PingFang and Linux Source Han Sans.
+/// Optical vertical baseline inside `rect`, directly adapted from `Winc`
+/// (`crates/winc-app/src/view.rs`: `optical_center` + `ui_baseline`) and `CPUI`
+/// (`cpui/src/paint.rs`: physical-pixel `round_half_up`).
+///
+/// Using `(ascent - descent) / 2` pushes text 1.5–2px too low on Linux UI fonts
+/// (`Noto Sans CJK` / `Source Han Sans` / `DejaVu Sans`) whose ascender includes large diacritic
+/// headroom; centering on `(x_height + cap_height) / 4` aligns CJK and Latin ink directly with
+/// geometrically centered icons, pills, toggles, and buttons across both macOS and Linux.
 fn text_baseline_in(frame: &Frame<'_>, font: Font, rect: Rect) -> f32 {
     let m = frame.metrics(font);
-    (rect.y + (rect.h + m.ascent - m.descent) * 0.5).round()
+    let optical = optical_center_from_metrics(m.x_height, m.cap_height, m.ascent, m.descent);
+    let scale = frame.scale();
+    ((rect.y + rect.h * 0.5 + optical) * scale + 0.5).floor() / scale
+}
+
+fn optical_center_from_metrics(x_height: f32, cap_height: f32, ascent: f32, descent: f32) -> f32 {
+    if x_height > 0.0 && cap_height > 0.0 {
+        (x_height + cap_height) * 0.25
+    } else if cap_height > 0.0 {
+        cap_height * 0.5
+    } else {
+        (ascent - descent) * 0.5
+    }
 }
 
 /// Box-sizing `border-box` rounded stroke: insets by half stroke width and expands clip by 1px
@@ -2181,9 +2199,11 @@ fn draw_settings_general(
 
     // Row 1: Version + status + Flint-style small button
     let u1 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_TALL_H);
+    let u1_top = Rect::new(u1.x, u1.y + 7.0, u1.w, 19.0);
+    let u1_bot = Rect::new(u1.x, u1.y + 27.0, u1.w, 17.0);
     frame.text(
         label_strong,
-        (u1.x + 14.0, u1.y + 22.0),
+        (u1.x + 14.0, text_baseline_in(frame, label_strong, u1_top)),
         &format!("Forge v{CURRENT_VERSION}"),
         t.text,
         u1,
@@ -2213,7 +2233,13 @@ fn draw_settings_general(
     } else {
         t.text_secondary
     };
-    frame.text(sub_f, (u1.x + 14.0, u1.y + 39.0), &status_sub, status_col, u1);
+    frame.text(
+        sub_f,
+        (u1.x + 14.0, text_baseline_in(frame, sub_f, u1_bot)),
+        &status_sub,
+        status_col,
+        u1,
+    );
 
     let (btn_label, btn_accent) = match state.update_state {
         UpdateState::Idle | UpdateState::UpToDate => ("检查更新".to_string(), false),
@@ -3469,5 +3495,22 @@ pub fn share_from_pointer(divider: DividerHit, x: f32, y: f32) -> f32 {
         Axis::Vertical => {
             ((y - divider.container.y) / divider.container.h.max(1.0)).clamp(0.15, 0.85)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::optical_center_from_metrics;
+
+    #[test]
+    fn optical_center_avoids_linux_cjk_ascender_drop() {
+        // Linux Noto Sans CJK 13px has inflated ascender (~15.08) vs descent (~3.74),
+        // which pushed `(ascent - descent) / 2` to 5.67 (2px too low next to 20x20 icons).
+        let optical = optical_center_from_metrics(7.0, 9.53, 15.08, 3.74);
+        let dy_on_32px_row = (16.0 + optical + 0.5).floor();
+        assert_eq!(dy_on_32px_row, 20.0);
+
+        // Fallback when x_height is unavailable uses cap_height / 2 (matching CPUI).
+        assert!((optical_center_from_metrics(0.0, 9.4, 14.0, 3.0) - 4.7).abs() < 1e-4);
     }
 }
