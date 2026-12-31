@@ -95,6 +95,7 @@ struct ForgeApp {
     system_dark: bool,
     mono_fonts: Vec<String>,
     proxy_summary: Option<String>,
+    font_dropdown_open: bool,
     font_list_scroll: f32,
     context_menu: Option<ContextMenu>,
     window_focused: bool,
@@ -142,6 +143,7 @@ impl ForgeApp {
             system_dark: true,
             mono_fonts: Vec::new(),
             proxy_summary: None,
+            font_dropdown_open: false,
             font_list_scroll: 0.0,
             context_menu: None,
             window_focused: true,
@@ -645,6 +647,7 @@ impl ForgeApp {
             }
             HitAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
+                self.font_dropdown_open = false;
                 if self.settings_open {
                     self.trigger_auto_update_check();
                     self.spawn_proxy_probe();
@@ -706,11 +709,13 @@ impl ForgeApp {
             }
             HitAction::SettingsClose => {
                 self.settings_open = false;
+                self.font_dropdown_open = false;
                 self.request_redraw();
             }
             HitAction::SettingsNoop => {}
             HitAction::SettingsNav(page) => {
                 self.settings_page = page;
+                self.font_dropdown_open = false;
                 self.request_redraw();
             }
             HitAction::SettingsAppearance(mode) => self.set_appearance(mode),
@@ -732,7 +737,21 @@ impl ForgeApp {
                 self.sync_renderer_bg();
                 self.request_redraw();
             }
+            HitAction::SettingsFontDropdownToggle => {
+                self.font_dropdown_open = !self.font_dropdown_open;
+                if self.font_dropdown_open {
+                    self.font_list_scroll = 0.0;
+                }
+                self.request_redraw();
+            }
+            HitAction::SettingsFontDropdownClose => {
+                if self.font_dropdown_open {
+                    self.font_dropdown_open = false;
+                    self.request_redraw();
+                }
+            }
             HitAction::SettingsFontFamily(idx) => {
+                self.font_dropdown_open = false;
                 let family = idx
                     .and_then(|i| self.mono_fonts.get(i))
                     .cloned()
@@ -875,7 +894,11 @@ impl ForgeApp {
 
         if self.settings_open {
             if event.logical_key == Key::Named(NamedKey::Escape) {
-                self.settings_open = false;
+                if self.font_dropdown_open {
+                    self.font_dropdown_open = false;
+                } else {
+                    self.settings_open = false;
+                }
                 self.request_redraw();
                 return true;
             }
@@ -1145,6 +1168,7 @@ impl ForgeApp {
             system_dark: self.system_dark,
             mono_fonts: &self.mono_fonts,
             proxy_summary: self.proxy_summary.as_deref(),
+            font_dropdown_open: self.font_dropdown_open,
             font_list_scroll: self.font_list_scroll,
             context_menu: self.context_menu.as_ref(),
             window_focused: self.window_focused,
@@ -1836,6 +1860,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.settings_open {
                     if self.settings_page == SettingsPage::Terminal
+                        && self.font_dropdown_open
                         && let Some((hx, hy)) = self.hover_pos
                         && self
                             .hits
@@ -1843,7 +1868,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             .is_some_and(|r| crate::render::rect_contains(r, hx, hy))
                     {
                         let dy = match delta {
-                            MouseScrollDelta::LineDelta(_, y) => -y * 31.0,
+                            MouseScrollDelta::LineDelta(_, y) => -y * 30.0,
                             MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                         };
                         let max_scroll = self.hits.font_list_max_scroll;

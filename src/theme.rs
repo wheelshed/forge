@@ -146,7 +146,7 @@ pub fn find_dark(id: &str) -> &'static Theme {
 /// «Winc 夜航» — unified WheelShed dark theme shared with Winc & Flint.
 pub const WINC_NIGHT: Theme = Theme {
     id: "winc-night",
-    name: "Winc 夜航",
+    name: "夜航",
     is_dark: true,
     bg: Color::hex(0x15171c),
     sidebar: Color::hex(0x1b1e24),
@@ -192,7 +192,7 @@ pub const WINC_NIGHT: Theme = Theme {
 /// «Winc 晴昼» — unified WheelShed light theme shared with Winc & Flint.
 pub const WINC_DAY: Theme = Theme {
     id: "winc-day",
-    name: "Winc 晴昼",
+    name: "晴昼",
     is_dark: false,
     bg: Color::hex(0xf3f4f6),
     sidebar: Color::hex(0xeceef2),
@@ -237,7 +237,7 @@ pub const WINC_DAY: Theme = Theme {
 
 pub const MERINO_DARK: Theme = Theme {
     id: "merino-dark",
-    name: "Merino Dark",
+    name: "玄墨",
     is_dark: true,
     bg: rgb(12, 14, 17),
     sidebar: rgb(19, 21, 25),
@@ -282,7 +282,7 @@ pub const MERINO_DARK: Theme = Theme {
 
 pub const ABYSSAL_TRENCH: Theme = Theme {
     id: "abyssal-trench",
-    name: "Abyssal Trench",
+    name: "深海",
     is_dark: true,
     bg: rgb(6, 16, 26),
     sidebar: rgb(13, 23, 32),
@@ -327,7 +327,7 @@ pub const ABYSSAL_TRENCH: Theme = Theme {
 
 pub const BASALT_SHORE: Theme = Theme {
     id: "basalt-shore",
-    name: "Basalt Shore",
+    name: "玄岩",
     is_dark: true,
     bg: rgb(20, 24, 26),
     sidebar: rgb(27, 31, 33),
@@ -372,7 +372,7 @@ pub const BASALT_SHORE: Theme = Theme {
 
 pub const CATHODE_AMBER: Theme = Theme {
     id: "cathode-amber",
-    name: "Cathode Amber",
+    name: "琥珀",
     is_dark: true,
     bg: rgb(20, 15, 8),
     sidebar: rgb(26, 22, 15),
@@ -417,7 +417,7 @@ pub const CATHODE_AMBER: Theme = Theme {
 
 pub const MERINO_LIGHT: Theme = Theme {
     id: "merino-light",
-    name: "Merino Light",
+    name: "素白",
     is_dark: false,
     bg: rgb(246, 247, 249),
     sidebar: rgb(236, 238, 242),
@@ -462,7 +462,7 @@ pub const MERINO_LIGHT: Theme = Theme {
 
 pub const ALPINE_MILK: Theme = Theme {
     id: "alpine-milk",
-    name: "Alpine Milk",
+    name: "雪乳",
     is_dark: false,
     bg: rgb(250, 250, 250),
     sidebar: rgb(240, 240, 240),
@@ -507,7 +507,7 @@ pub const ALPINE_MILK: Theme = Theme {
 
 pub const BUTTERCREAM_DINER: Theme = Theme {
     id: "buttercream-diner",
-    name: "Buttercream Diner",
+    name: "暖纸",
     is_dark: false,
     bg: rgb(251, 243, 221),
     sidebar: rgb(240, 233, 214),
@@ -552,7 +552,7 @@ pub const BUTTERCREAM_DINER: Theme = Theme {
 
 pub const COASTAL_LINEN: Theme = Theme {
     id: "coastal-linen",
-    name: "Coastal Linen",
+    name: "海盐",
     is_dark: false,
     bg: rgb(250, 246, 238),
     sidebar: rgb(239, 236, 229),
@@ -605,8 +605,10 @@ mod tests {
         assert_eq!(DARK_THEMES.len(), 4);
         assert!(ThemeMode::System.is_dark(true));
         assert!(!ThemeMode::System.is_dark(false));
-        assert_eq!(find_dark("abyssal-trench").name, "Abyssal Trench");
-        assert_eq!(find_light("buttercream-diner").name, "Buttercream Diner");
+        assert_eq!(find_dark("abyssal-trench").name, "深海");
+        assert_eq!(find_light("buttercream-diner").name, "暖纸");
+        assert_eq!(find_dark("unknown").name, "夜航");
+        assert_eq!(find_light("unknown").name, "晴昼");
         assert_eq!(find_dark("unknown").id, "winc-night");
         assert_eq!(find_light("unknown").id, "winc-day");
     }

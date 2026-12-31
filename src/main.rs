@@ -56,7 +56,7 @@ fn main() {
             }
             "--dump-screenshot" => {
                 let Some(out) = args.get(i + 1) else {
-                    eprintln!("用法: forge --dump-screenshot <output.png> [--theme dark|light] [--settings [general|themes|terminal|shortcuts]] [--menu]");
+                    eprintln!("用法: forge --dump-screenshot <output.png> [--theme dark|light] [--settings [general|themes|terminal]] [--menu]");
                     std::process::exit(2);
                 };
                 let mut theme = ThemeMode::Dark;
@@ -69,6 +69,7 @@ fn main() {
                 let mut scrolled = false;
                 let mut hover_pos: Option<(f32, f32)> = None;
                 let mut update_demo: Option<String> = None;
+                let mut font_dropdown = false;
                 let mut j = i + 2;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -95,7 +96,6 @@ fn main() {
                                 settings_page = match next.as_str() {
                                     "general" => SettingsPage::General,
                                     "terminal" => SettingsPage::Terminal,
-                                    "shortcuts" => SettingsPage::Shortcuts,
                                     _ => SettingsPage::Themes,
                                 };
                                 j += 1;
@@ -121,6 +121,7 @@ fn main() {
                                 j += 1;
                             }
                         }
+                        "--font-dropdown" => font_dropdown = true,
                         _ => {}
                     }
                     j += 1;
@@ -137,6 +138,7 @@ fn main() {
                     scrolled,
                     hover_pos,
                     update_demo: update_demo.as_deref(),
+                    font_dropdown,
                 }) {
                     eprintln!("[forge] 截屏失败: {err}");
                     std::process::exit(1);
@@ -180,6 +182,7 @@ struct ScreenshotOpts<'a> {
     scrolled: bool,
     hover_pos: Option<(f32, f32)>,
     update_demo: Option<&'a str>,
+    font_dropdown: bool,
 }
 
 fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
@@ -267,6 +270,7 @@ fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
         system_dark,
         mono_fonts: &demo_fonts,
         proxy_summary: Some("系统代理 · http://127.0.0.1:7897"),
+        font_dropdown_open: opts.font_dropdown,
         font_list_scroll: 0.0,
         context_menu: menu.as_ref(),
         window_focused: true,

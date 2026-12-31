@@ -150,7 +150,6 @@ pub enum SettingsPage {
     General,
     Themes,
     Terminal,
-    Shortcuts,
 }
 
 #[derive(Debug, Clone)]
@@ -198,6 +197,8 @@ pub enum HitAction {
     SettingsAppearance(ThemeMode),
     SettingsLightTheme(&'static str),
     SettingsDarkTheme(&'static str),
+    SettingsFontDropdownToggle,
+    SettingsFontDropdownClose,
     SettingsFontFamily(Option<usize>),
     SettingsFontSmaller,
     SettingsFontLarger,
@@ -347,6 +348,7 @@ pub struct RenderState<'a> {
     pub system_dark: bool,
     pub mono_fonts: &'a [String],
     pub proxy_summary: Option<&'a str>,
+    pub font_dropdown_open: bool,
     pub font_list_scroll: f32,
     pub context_menu: Option<&'a ContextMenu>,
     pub window_focused: bool,
@@ -1952,7 +1954,6 @@ fn draw_settings_modal(
         (SettingsPage::General, "通用", Icon::Gear),
         (SettingsPage::Themes, "主题", Icon::Palette),
         (SettingsPage::Terminal, "终端", Icon::Terminal),
-        (SettingsPage::Shortcuts, "快捷键", Icon::Command),
     ];
 
     let mut ny = nav_rect.y + header_h + 2.0;
@@ -2020,7 +2021,6 @@ fn draw_settings_modal(
         SettingsPage::General => "通用",
         SettingsPage::Themes => "主题",
         SettingsPage::Terminal => "终端",
-        SettingsPage::Shortcuts => "快捷键",
     };
     let content_header = Rect::new(content.x + 24.0, content.y, content.w - 64.0, header_h);
     let title_f = Font::ui(TYPE_TITLE).weight(FontWeight::SEMIBOLD);
@@ -2055,8 +2055,7 @@ fn draw_settings_modal(
     match state.settings_page {
         SettingsPage::General => draw_settings_general(frame, state, body, hits),
         SettingsPage::Themes => draw_settings_themes(frame, state, body, hits),
-        SettingsPage::Terminal => draw_settings_terminal(frame, state, body, hits),
-        SettingsPage::Shortcuts => draw_settings_shortcuts(frame, state, body),
+        SettingsPage::Terminal => draw_settings_terminal(frame, state, body, modal, hits),
     }
 
     // Outer modal rim drawn last so it crisply frames both columns.
@@ -2648,43 +2647,115 @@ fn draw_settings_terminal(
     frame: &mut Frame<'_>,
     state: &RenderState<'_>,
     body: Rect,
+    modal: Rect,
     hits: &mut HitMap,
 ) {
     let t = state.theme;
     let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let label_f = Font::ui(TYPE_BODY);
-    let sub_f = Font::ui(TYPE_CAPTION);
+    let ctrl_f = Font::ui(TYPE_LABEL);
+    let val_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
+    let row_h = FORM_ROW_H;
 
-    // Section 1: Typography, Cursor & Selection (5 uniform `FORM_ROW_H = 40px` rows)
+    // Section 1: 排版 (3 symmetrical 44px rows: Font select, Font size, Line height)
     frame.text(
         sec_f,
         (body.x + 2.0, body.y + 12.0),
-        "排版与交互",
+        "排版",
         t.text_secondary,
         body,
     );
-    let row_h = FORM_ROW_H;
-    let card1 = Rect::new(body.x, body.y + 20.0, body.w, row_h * 5.0);
+    let card1 = Rect::new(body.x, body.y + 22.0, body.w, row_h * 3.0);
     draw_settings_card(frame, card1, t);
 
-    // Row 1: Font size
+    // Row 1: Terminal font dropdown select (Winc / CPUI 28px select trigger)
     let r1 = Rect::new(card1.x, card1.y, card1.w, row_h);
     frame.text(
         label_f,
         (r1.x + 14.0, text_baseline_in(frame, label_f, r1)),
-        "终端字号",
+        "终端字体",
         t.text,
         r1,
     );
-    let minus_r = Rect::new(
-        r1.x + r1.w - 118.0,
+    let select_w = 224.0_f32.min((r1.w - 110.0).max(140.0));
+    let select_r = Rect::new(
+        r1.x + r1.w - 14.0 - select_w,
         r1.y + (r1.h - SETTINGS_CTRL_H) * 0.5,
+        select_w,
+        SETTINGS_CTRL_H,
+    );
+    let cur_font = if state.config.font_family.is_empty() {
+        "JetBrains Mono（内置）"
+    } else {
+        state.config.font_family.as_str()
+    };
+    let select_hovered = is_hovered(state.hover_pos, select_r);
+    let select_bg = if select_hovered && !state.font_dropdown_open {
+        t.hover
+    } else {
+        control_surface(t)
+    };
+    frame.rounded(select_r, 6.0, select_bg);
+    stroke_rounded_clean(
+        frame,
+        select_r,
+        6.0,
+        1.0,
+        if state.font_dropdown_open {
+            t.accent
+        } else {
+            t.border_strong
+        },
+    );
+    let fitted_font = truncate_to_width(frame, ctrl_f, cur_font, (select_r.w - 34.0).max(40.0));
+    frame.text(
+        ctrl_f,
+        (select_r.x + 10.0, text_baseline_in(frame, ctrl_f, select_r)),
+        &fitted_font,
+        t.text,
+        select_r,
+    );
+    let chev_r = Rect::new(
+        select_r.x + select_r.w - 22.0,
+        select_r.y + (select_r.h - 14.0) * 0.5,
+        14.0,
+        14.0,
+    );
+    draw_icon(
+        frame,
+        Icon::ChevronDown,
+        chev_r,
+        if state.font_dropdown_open {
+            t.accent
+        } else {
+            t.text_secondary
+        },
+    );
+    hits.items
+        .push((select_r, HitAction::SettingsFontDropdownToggle));
+    frame.rect(
+        Rect::new(card1.x + 14.0, card1.y + row_h, card1.w - 28.0, 1.0),
+        t.border,
+    );
+
+    // Row 2: Font size
+    let r2 = Rect::new(card1.x, card1.y + row_h, card1.w, row_h);
+    frame.text(
+        label_f,
+        (r2.x + 14.0, text_baseline_in(frame, label_f, r2)),
+        "终端字号",
+        t.text,
+        r2,
+    );
+    let minus_r = Rect::new(
+        r2.x + r2.w - 118.0,
+        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
         SETTINGS_CTRL_H,
         SETTINGS_CTRL_H,
     );
     let plus_r = Rect::new(
-        r1.x + r1.w - 42.0,
-        r1.y + (r1.h - SETTINGS_CTRL_H) * 0.5,
+        r2.x + r2.w - 42.0,
+        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
         SETTINGS_CTRL_H,
         SETTINGS_CTRL_H,
     );
@@ -2696,16 +2767,15 @@ fn draw_settings_terminal(
         hits,
         HitAction::SettingsFontSmaller,
     );
-    let val_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let size_txt = format!("{} pt", state.config.font_size.round() as i32);
     let sw = frame.measure(val_f, &size_txt);
     let mid_x = (minus_r.x + minus_r.w + plus_r.x) * 0.5;
     frame.text(
         val_f,
-        (mid_x - sw * 0.5, text_baseline_in(frame, val_f, r1)),
+        (mid_x - sw * 0.5, text_baseline_in(frame, val_f, r2)),
         &size_txt,
         t.text,
-        r1,
+        r2,
     );
     draw_stepper_button(
         frame,
@@ -2716,28 +2786,28 @@ fn draw_settings_terminal(
         HitAction::SettingsFontLarger,
     );
     frame.rect(
-        Rect::new(card1.x + 14.0, card1.y + row_h, card1.w - 28.0, 1.0),
+        Rect::new(card1.x + 14.0, card1.y + row_h * 2.0, card1.w - 28.0, 1.0),
         t.border,
     );
 
-    // Row 2: Line height %
-    let r2 = Rect::new(card1.x, card1.y + row_h, card1.w, row_h);
+    // Row 3: Line height %
+    let r3 = Rect::new(card1.x, card1.y + row_h * 2.0, card1.w, row_h);
     frame.text(
         label_f,
-        (r2.x + 14.0, text_baseline_in(frame, label_f, r2)),
+        (r3.x + 14.0, text_baseline_in(frame, label_f, r3)),
         "行距",
         t.text,
-        r2,
+        r3,
     );
     let lh_minus = Rect::new(
-        r2.x + r2.w - 118.0,
-        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
+        r3.x + r3.w - 118.0,
+        r3.y + (r3.h - SETTINGS_CTRL_H) * 0.5,
         SETTINGS_CTRL_H,
         SETTINGS_CTRL_H,
     );
     let lh_plus = Rect::new(
-        r2.x + r2.w - 42.0,
-        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
+        r3.x + r3.w - 42.0,
+        r3.y + (r3.h - SETTINGS_CTRL_H) * 0.5,
         SETTINGS_CTRL_H,
         SETTINGS_CTRL_H,
     );
@@ -2754,10 +2824,10 @@ fn draw_settings_terminal(
     let lh_mid = (lh_minus.x + lh_minus.w + lh_plus.x) * 0.5;
     frame.text(
         val_f,
-        (lh_mid - lw * 0.5, text_baseline_in(frame, val_f, r2)),
+        (lh_mid - lw * 0.5, text_baseline_in(frame, val_f, r3)),
         &lh_txt,
         t.text,
-        r2,
+        r3,
     );
     draw_stepper_button(
         frame,
@@ -2767,23 +2837,31 @@ fn draw_settings_terminal(
         hits,
         HitAction::SettingsLineHeightLarger,
     );
-    frame.rect(
-        Rect::new(card1.x + 14.0, card1.y + row_h * 2.0, card1.w - 28.0, 1.0),
-        t.border,
-    );
 
-    // Row 3: Cursor style
-    let r3 = Rect::new(card1.x, card1.y + row_h * 2.0, card1.w, row_h);
+    // Section 2: 光标与交互 (3 symmetrical 44px rows, matching Flint's 3+3 rhythm)
+    let y2 = card1.y + card1.h + 18.0;
+    frame.text(
+        sec_f,
+        (body.x + 2.0, y2 + 12.0),
+        "光标与交互",
+        t.text_secondary,
+        body,
+    );
+    let card2 = Rect::new(body.x, y2 + 22.0, body.w, row_h * 3.0);
+    draw_settings_card(frame, card2, t);
+
+    // Row 1: Cursor style
+    let c1 = Rect::new(card2.x, card2.y, card2.w, row_h);
     frame.text(
         label_f,
-        (r3.x + 14.0, text_baseline_in(frame, label_f, r3)),
+        (c1.x + 14.0, text_baseline_in(frame, label_f, c1)),
         "光标样式",
         t.text,
-        r3,
+        c1,
     );
     let cur_seg = Rect::new(
-        r3.x + r3.w - 190.0,
-        r3.y + (r3.h - SETTINGS_CTRL_H) * 0.5,
+        c1.x + c1.w - 190.0,
+        c1.y + (c1.h - SETTINGS_CTRL_H) * 0.5,
         176.0,
         SETTINGS_CTRL_H,
     );
@@ -2811,241 +2889,168 @@ fn draw_settings_terminal(
         hits,
     );
     frame.rect(
-        Rect::new(card1.x + 14.0, card1.y + row_h * 3.0, card1.w - 28.0, 1.0),
+        Rect::new(card2.x + 14.0, card2.y + row_h, card2.w - 28.0, 1.0),
         t.border,
     );
 
-    // Row 4: Cursor blink
-    let r4 = Rect::new(card1.x, card1.y + row_h * 3.0, card1.w, row_h);
+    // Row 2: Cursor blink
+    let c2 = Rect::new(card2.x, card2.y + row_h, card2.w, row_h);
     frame.text(
         label_f,
-        (r4.x + 14.0, text_baseline_in(frame, label_f, r4)),
+        (c2.x + 14.0, text_baseline_in(frame, label_f, c2)),
         "光标闪烁",
         t.text,
-        r4,
+        c2,
     );
     draw_toggle_switch(
         frame,
-        Rect::new(r4.x + r4.w - 50.0, r4.y + (r4.h - 20.0) * 0.5, 36.0, 20.0),
+        Rect::new(c2.x + c2.w - 50.0, c2.y + (c2.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.cursor_blink,
         t,
         hits,
         HitAction::SettingsToggleBlink,
     );
     frame.rect(
-        Rect::new(card1.x + 14.0, card1.y + row_h * 4.0, card1.w - 28.0, 1.0),
+        Rect::new(card2.x + 14.0, card2.y + row_h * 2.0, card2.w - 28.0, 1.0),
         t.border,
     );
 
-    // Row 5: Copy on select
-    let r5 = Rect::new(card1.x, card1.y + row_h * 4.0, card1.w, row_h);
+    // Row 3: Copy on select
+    let c3 = Rect::new(card2.x, card2.y + row_h * 2.0, card2.w, row_h);
     frame.text(
         label_f,
-        (r5.x + 14.0, text_baseline_in(frame, label_f, r5)),
+        (c3.x + 14.0, text_baseline_in(frame, label_f, c3)),
         "选中文本自动复制",
         t.text,
-        r5,
+        c3,
     );
     draw_toggle_switch(
         frame,
-        Rect::new(r5.x + r5.w - 50.0, r5.y + (r5.h - 20.0) * 0.5, 36.0, 20.0),
+        Rect::new(c3.x + c3.w - 50.0, c3.y + (c3.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.copy_on_select,
         t,
         hits,
         HitAction::SettingsToggleCopyOnSelect,
     );
 
-    // Section 2: Interactive Monospace Font Selector (embedded JetBrains Mono + installed system mono fonts)
-    let y2 = card1.y + card1.h + 14.0;
-    frame.text(
-        sec_f,
-        (body.x + 2.0, y2 + 12.0),
-        "终端字体",
-        t.text_secondary,
-        body,
-    );
-    let cur_font = if state.config.font_family.is_empty() {
-        "JetBrains Mono（内置）"
-    } else {
-        state.config.font_family.as_str()
-    };
-    let cw = frame.measure(sub_f, cur_font);
-    frame.text(
-        sub_f,
-        (body.x + body.w - 2.0 - cw, y2 + 12.0),
-        cur_font,
-        t.accent,
-        body,
-    );
+    // Floating dropdown popover when open (anchored directly beneath `select_r`).
+    if state.font_dropdown_open {
+        // Click outside popover dismisses cleanly without activating controls underneath.
+        hits.items.push((modal, HitAction::SettingsFontDropdownClose));
+        hits.items
+            .push((select_r, HitAction::SettingsFontDropdownToggle));
 
-    let list_card = Rect::new(
-        body.x,
-        y2 + 20.0,
-        body.w,
-        (body.y + body.h - (y2 + 20.0)).max(120.0),
-    );
-    draw_settings_card(frame, list_card, t);
-    hits.font_list_rect = Some(list_card);
+        let item_h = 30.0_f32;
+        let pad = 5.0_f32;
+        let total_items = 1 + state.mono_fonts.len();
+        let content_h = (pad * 2.0 + total_items as f32 * item_h - 2.0).max(item_h + pad * 2.0);
+        let avail_h = (modal.y + modal.h - (select_r.y + select_r.h + 4.0) - 12.0).max(96.0);
+        let pop_h = content_h.min(228.0).min(avail_h);
+        let pop_w = select_r.w;
+        let pop = Rect::new(select_r.x, select_r.y + select_r.h + 4.0, pop_w, pop_h);
 
-    let font_row_h = 31.0;
-    let pad = 6.0;
-    let inner = Rect::new(
-        list_card.x + 1.0,
-        list_card.y + 1.0,
-        list_card.w - 2.0,
-        list_card.h - 2.0,
-    );
-    let total_items = 1 + state.mono_fonts.len();
-    let content_h = pad * 2.0 + total_items as f32 * font_row_h;
-    let max_scroll = (content_h - inner.h).max(0.0);
-    hits.font_list_max_scroll = max_scroll;
-    let scroll = state.font_list_scroll.clamp(0.0, max_scroll);
-    let card_bg = settings_card_bg(t);
-    let (cr, cg, cb) = (
-        (card_bg.r * 255.0).round() as u8,
-        (card_bg.g * 255.0).round() as u8,
-        (card_bg.b * 255.0).round() as u8,
-    );
+        let pop_bg = if t.is_dark { t.sidebar } else { t.term_bg };
+        draw_soft_shadow(frame, pop, 8.0, t.is_dark, false);
+        frame.rounded(pop, 8.0, pop_bg);
+        stroke_rounded_clean(frame, pop, 8.0, 1.0, t.border_strong);
+        hits.items.push((pop, HitAction::SettingsNoop));
+        hits.font_list_rect = Some(pop);
 
-    frame.within(inner, |frame| {
-        for idx in 0..total_items {
-            let ry = inner.y + pad + idx as f32 * font_row_h - scroll;
-            if ry + font_row_h < inner.y || ry > inner.y + inner.h {
-                continue;
-            }
-            let row = Rect::new(inner.x + pad, ry, inner.w - pad * 2.0, font_row_h - 2.0);
-            let (name, is_selected, action) = if idx == 0 {
-                (
-                    "JetBrains Mono（内置默认 · 含 Nerd 符号）",
-                    state.config.font_family.is_empty(),
-                    HitAction::SettingsFontFamily(None),
-                )
-            } else {
-                let font_name = state.mono_fonts[idx - 1].as_str();
-                (
-                    font_name,
-                    state.config.font_family.eq_ignore_ascii_case(font_name),
-                    HitAction::SettingsFontFamily(Some(idx - 1)),
-                )
-            };
-
-            let hovered = is_hovered(state.hover_pos, row);
-            if is_selected {
-                frame.rounded(row, 6.0, t.selected);
-            } else if hovered {
-                frame.rounded(row, 6.0, t.hover);
-            }
-
-            let f = if is_selected {
-                label_f.weight(FontWeight::MEDIUM)
-            } else {
-                label_f
-            };
-            frame.text(
-                f,
-                (row.x + 10.0, text_baseline_in(frame, f, row)),
-                name,
-                t.text,
-                row,
-            );
-            if is_selected {
-                let dot = Rect::new(row.x + row.w - 18.0, row.y + (row.h - 8.0) * 0.5, 8.0, 8.0);
-                frame.rounded(dot, 4.0, t.accent);
-            }
-            let hit_top = row.y.max(inner.y);
-            let hit_bot = (row.y + row.h).min(inner.y + inner.h);
-            if hit_bot > hit_top + 2.0 {
-                hits.items
-                    .push((Rect::new(row.x, hit_top, row.w, hit_bot - hit_top), action));
-            }
-        }
-
-        // Soft edge fades when the font list overflows vertically (matching Flint/macOS).
-        let fade_h = 26.0_f32;
-        let steps = 13usize;
-        let band_h = fade_h / steps as f32;
-        if scroll > 0.5 {
-            for s in 0..steps {
-                let k = 1.0 - (s as f32 / steps as f32);
-                let alpha = (k * k * 245.0) as u8;
-                frame.rect(
-                    Rect::new(inner.x, inner.y + s as f32 * band_h, inner.w, band_h + 0.5),
-                    rgba(cr, cg, cb, alpha),
-                );
-            }
-        }
-        if scroll + 0.5 < max_scroll {
-            let base_y = inner.y + inner.h - fade_h;
-            for s in 0..steps {
-                let k = (s + 1) as f32 / steps as f32;
-                let alpha = (k * k * 245.0) as u8;
-                frame.rect(
-                    Rect::new(inner.x, base_y + s as f32 * band_h, inner.w, band_h + 0.5),
-                    rgba(cr, cg, cb, alpha),
-                );
-            }
-        }
-    });
-    // Re-stroke rounded border cleanly over the fade overlay.
-    stroke_rounded_clean(frame, list_card, 8.0, 1.0, t.border);
-}
-
-fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body: Rect) {
-    let t = state.theme;
-    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
-    let label_f = Font::ui(TYPE_BODY);
-    let key_f = Font::mono(TYPE_LABEL);
-
-    frame.text(
-        sec_f,
-        (body.x + 2.0, body.y + 12.0),
-        "常用快捷键",
-        t.text_secondary,
-        body,
-    );
-    let rows: &[(&str, &str)] = &[
-        ("新建标签", "Ctrl+Shift+T"),
-        ("向右 / 向下分屏", "Ctrl+Shift+D / E"),
-        ("放大或还原分屏", "Ctrl+Shift+Z"),
-        ("关闭当前分屏", "Ctrl+Shift+W"),
-        ("折叠 / 展开左侧栏", "Ctrl+Shift+B"),
-        ("切换相邻分屏", "Alt+方向键"),
-        ("复制 / 粘贴", "Ctrl+Shift+C / V"),
-        ("清空屏幕与历史", "Ctrl+Shift+K"),
-        ("缩放 / 重置字号", "Ctrl+滚轮 / 0"),
-    ];
-    let row_h = FORM_ROW_H;
-    let card = Rect::new(body.x, body.y + 22.0, body.w, rows.len() as f32 * row_h);
-    draw_settings_card(frame, card, t);
-
-    for (i, &(name, keys)) in rows.iter().enumerate() {
-        let r = Rect::new(card.x, card.y + i as f32 * row_h, card.w, row_h);
-        if i > 0 {
-            frame.rect(Rect::new(card.x + 14.0, r.y, card.w - 28.0, 1.0), t.border);
-        }
-        frame.text(
-            label_f,
-            (r.x + 14.0, text_baseline_in(frame, label_f, r)),
-            name,
-            t.text,
-            card,
+        let inner = Rect::new(pop.x + 1.0, pop.y + 1.0, pop.w - 2.0, pop.h - 2.0);
+        let max_scroll = (content_h - inner.h).max(0.0);
+        hits.font_list_max_scroll = max_scroll;
+        let scroll = state.font_list_scroll.clamp(0.0, max_scroll);
+        let (pr, pg, pb) = (
+            (pop_bg.r * 255.0).round() as u8,
+            (pop_bg.g * 255.0).round() as u8,
+            (pop_bg.b * 255.0).round() as u8,
         );
-        let kw = frame.measure(key_f, keys) + 12.0;
-        let cap = Rect::new(r.x + r.w - 14.0 - kw, r.y + (r.h - 22.0) * 0.5, kw, 22.0);
-        let kbd_bg = if t.is_dark {
-            t.raised.mix(rgb(255, 255, 255), 0.025)
-        } else {
-            t.sidebar
-        };
-        frame.rounded(cap, 4.0, kbd_bg);
-        stroke_rounded_clean(frame, cap, 4.0, 1.0, t.border);
-        frame.text(
-            key_f,
-            (cap.x + 6.0, text_baseline_in(frame, key_f, cap)),
-            keys,
-            t.text_secondary,
-            cap,
-        );
+
+        frame.within(inner, |frame| {
+            for idx in 0..total_items {
+                let ry = inner.y + pad + idx as f32 * item_h - scroll;
+                if ry + item_h < inner.y || ry > inner.y + inner.h {
+                    continue;
+                }
+                let row = Rect::new(inner.x + pad, ry, inner.w - pad * 2.0, item_h - 2.0);
+                let (name, is_selected, action) = if idx == 0 {
+                    (
+                        "JetBrains Mono（内置）",
+                        state.config.font_family.is_empty(),
+                        HitAction::SettingsFontFamily(None),
+                    )
+                } else {
+                    let font_name = state.mono_fonts[idx - 1].as_str();
+                    (
+                        font_name,
+                        state.config.font_family.eq_ignore_ascii_case(font_name),
+                        HitAction::SettingsFontFamily(Some(idx - 1)),
+                    )
+                };
+
+                let hovered = is_hovered(state.hover_pos, row);
+                if is_selected {
+                    frame.rounded(row, 6.0, t.selected);
+                } else if hovered {
+                    frame.rounded(row, 6.0, t.hover);
+                }
+
+                let f = if is_selected {
+                    ctrl_f.weight(FontWeight::MEDIUM)
+                } else {
+                    ctrl_f
+                };
+                let fitted = truncate_to_width(frame, f, name, (row.w - 34.0).max(40.0));
+                frame.text(
+                    f,
+                    (row.x + 10.0, text_baseline_in(frame, f, row)),
+                    &fitted,
+                    t.text,
+                    row,
+                );
+                if is_selected {
+                    let chk = Rect::new(
+                        row.x + row.w - 22.0,
+                        row.y + (row.h - 14.0) * 0.5,
+                        14.0,
+                        14.0,
+                    );
+                    draw_icon(frame, Icon::Check, chk, t.accent);
+                }
+                let hit_top = row.y.max(inner.y);
+                let hit_bot = (row.y + row.h).min(inner.y + inner.h);
+                if hit_bot > hit_top + 2.0 {
+                    hits.items
+                        .push((Rect::new(row.x, hit_top, row.w, hit_bot - hit_top), action));
+                }
+            }
+
+            let fade_h = 20.0_f32;
+            let steps = 10usize;
+            let band_h = fade_h / steps as f32;
+            if scroll > 0.5 {
+                for s in 0..steps {
+                    let k = 1.0 - (s as f32 / steps as f32);
+                    let alpha = (k * k * 240.0) as u8;
+                    frame.rect(
+                        Rect::new(inner.x, inner.y + s as f32 * band_h, inner.w, band_h + 0.5),
+                        rgba(pr, pg, pb, alpha),
+                    );
+                }
+            }
+            if scroll + 0.5 < max_scroll {
+                let base_y = inner.y + inner.h - fade_h;
+                for s in 0..steps {
+                    let k = (s + 1) as f32 / steps as f32;
+                    let alpha = (k * k * 240.0) as u8;
+                    frame.rect(
+                        Rect::new(inner.x, base_y + s as f32 * band_h, inner.w, band_h + 0.5),
+                        rgba(pr, pg, pb, alpha),
+                    );
+                }
+            }
+        });
+        stroke_rounded_clean(frame, pop, 8.0, 1.0, t.border_strong);
     }
 }
 
@@ -3292,9 +3297,10 @@ enum Icon {
     WindowRestore,
     Gear,
     Palette,
-    Command,
     Download,
     Refresh,
+    ChevronDown,
+    Check,
 }
 
 fn draw_icon_button(
@@ -3457,13 +3463,6 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
             frame.rounded(Rect::new(right, bot, s, s), 1.1, color.alpha(0.38));
             return;
         }
-        Icon::Command => {
-            add_rect_path(&mut p, cx - 2.1, cy - 2.1, 4.2, 4.2);
-            for (dx, dy) in [(-3.4_f32, -3.4_f32), (3.4, -3.4), (-3.4, 3.4), (3.4, 3.4)] {
-                p.move_to(cx + dx + 1.35, cy + dy);
-                p.arc((cx + dx, cy + dy), 1.35, 0.0, std::f32::consts::TAU);
-            }
-        }
         Icon::Download => {
             // Crisp downward arrow into subtle tray baseline.
             p.move_to(cx, cy - 4.2).line_to(cx, cy + 2.2);
@@ -3480,16 +3479,18 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
                 .line_to(cx + 3.8, cy - 2.1)
                 .line_to(cx + 1.1, cy - 1.3);
         }
+        Icon::ChevronDown => {
+            p.move_to(cx - 3.2, cy - 1.5)
+                .line_to(cx, cy + 1.8)
+                .line_to(cx + 3.2, cy - 1.5);
+        }
+        Icon::Check => {
+            p.move_to(cx - 3.6, cy + 0.1)
+                .line_to(cx - 1.0, cy + 2.8)
+                .line_to(cx + 3.8, cy - 2.4);
+        }
     }
     frame.stroke_path(&p, style, color, rect);
-}
-
-fn add_rect_path(p: &mut Path, x: f32, y: f32, w: f32, h: f32) {
-    p.move_to(x, y)
-        .line_to(x + w, y)
-        .line_to(x + w, y + h)
-        .line_to(x, y + h)
-        .close();
 }
 
 fn truncate_to_width(frame: &mut Frame<'_>, font: Font, text: &str, max_w: f32) -> String {
