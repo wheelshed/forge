@@ -158,6 +158,7 @@ pub enum HitAction {
     NewTab,
     SelectTab(usize),
     CloseTab(usize),
+    CloseOtherTabs(usize),
     MoveTabUp(usize),
     MoveTabDown(usize),
     ToggleSettings,
@@ -171,6 +172,7 @@ pub enum HitAction {
     PaneSelectAll(PaneId),
     PaneClear(PaneId),
     PaneReset(PaneId),
+    ScrollToBottom(PaneId),
     ContextDismiss,
     SettingsClose,
     SettingsNoop,
@@ -899,6 +901,19 @@ fn draw_collapsed_topbar(
         hits,
         HitAction::ToggleSettings,
     );
+    // Subtle 5px update dot on top-right of collapsed gear button (aligned with Winc `bar_buttons.rs`).
+    let update_dot = match state.update_state {
+        UpdateState::Available(_) | UpdateState::Downloading(_) => Some(t.accent),
+        UpdateState::ReadyToRestart(_) => Some(t.success),
+        _ => None,
+    };
+    if let Some(dot_col) = update_dot {
+        frame.rounded(
+            Rect::new(settings_btn.x + settings_btn.w - 7.0, settings_btn.y + 2.0, 5.0, 5.0),
+            2.5,
+            dot_col,
+        );
+    }
 }
 
 /// Winc / CPUI borderless tinted-blue selected tab row (`r = 6`, matching Flint & Winc).
@@ -1091,6 +1106,7 @@ fn draw_pane_card(
         cell_w,
         line_h,
         baseline_off,
+        hits,
     );
 
     // Thin-at-rest scrollbar over the right padding (aligned with ELYTerminal `src/term/scrollbar.rs`).
@@ -1130,6 +1146,32 @@ fn draw_pane_card(
     (grid, cursor_rect)
 }
 
+/// Private Use Area glyphs (Nerd Font icons, excluding Powerline `U+E0B0..=U+E0D7`
+/// and box-drawing/block elements) may borrow 1 spare cell when followed by a blank space
+/// with matching background (aligned with Winc `view/terminal/grid.rs`).
+fn is_pua_icon(c: char) -> bool {
+    !matches!(c, '\u{e0b0}'..='\u{e0d7}')
+        && matches!(
+            c,
+            '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}'
+        )
+}
+
+#[derive(Clone, Copy)]
+struct GridCell {
+    row: i32,
+    col: usize,
+    wide: bool,
+    c: char,
+    fg: Color,
+    bg: Option<Color>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikeout: bool,
+    hidden: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_terminal_grid(
     frame: &mut Frame<'_>,
@@ -1142,11 +1184,12 @@ fn draw_terminal_grid(
     cell_w: f32,
     line_h: f32,
     baseline_off: f32,
+    hits: &mut HitMap,
 ) -> Option<Rect> {
     let t = state.theme;
     let base_font = Font::mono(state.config.font_size);
-    // `Panes.tsx:148`: subtle 0.20 inactive content dim (never washed out).
-    let dim_factor = if dim_inactive { 0.22 } else { 0.0 };
+    // `Panes.tsx:148`: subtle 0.18 inactive content dim (never washed out).
+    let dim_factor = if dim_inactive { 0.18 } else { 0.0 };
 
     let term = pane.term.lock();
     let content = term.renderable_content();
@@ -1154,6 +1197,78 @@ fn draw_terminal_grid(
     let selection = content.selection;
     let cursor = content.cursor;
     let screen_lines = term.screen_lines();
+
+    let mut cells = Vec::with_capacity(screen_lines.saturating_mul(term.columns()));
+    for indexed in content.display_iter {
+        let row = indexed.point.line.0 + display_offset;
+        if row < 0 || row as usize >= screen_lines {
+            continue;
+        }
+        let col = indexed.point.column.0;
+        let cell = indexed.cell;
+        let flags = cell.flags;
+
+        if flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+            continue;
+        }
+
+        let mut fg = resolve_ansi_color(cell.fg, t, true, flags.contains(CellFlags::BOLD));
+        let mut bg = resolve_ansi_color(cell.bg, t, false, false);
+        let mut bg_is_default = matches!(cell.bg, AnsiColor::Named(NamedColor::Background));
+
+        if flags.contains(CellFlags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+            bg_is_default = false;
+        }
+        if flags.contains(CellFlags::DIM) {
+            fg = Theme::dim_color(fg, card_bg, 0.42);
+        }
+        if dim_factor > 0.0 {
+            fg = Theme::dim_color(fg, card_bg, dim_factor);
+            if !bg_is_default {
+                bg = Theme::dim_color(bg, card_bg, dim_factor);
+            }
+        }
+
+        let is_selected = selection
+            .as_ref()
+            .is_some_and(|sel| sel.contains_cell(&indexed, cursor.point, cursor.shape));
+
+        let bg_fill = if is_selected {
+            Some(t.tt_selection_bg)
+        } else if !bg_is_default {
+            Some(bg)
+        } else {
+            None
+        };
+
+        cells.push(GridCell {
+            row,
+            col,
+            wide: flags.contains(CellFlags::WIDE_CHAR),
+            c: cell.c,
+            fg,
+            bg: bg_fill,
+            bold: flags.contains(CellFlags::BOLD),
+            italic: flags.contains(CellFlags::ITALIC),
+            underline: flags.contains(CellFlags::UNDERLINE),
+            strikeout: flags.contains(CellFlags::STRIKEOUT),
+            hidden: flags.contains(CellFlags::HIDDEN),
+        });
+    }
+
+    let cursor_row = cursor.point.line.0 + display_offset;
+    let cursor_col = cursor.point.column.0;
+    let cursor_in_view = cursor_row >= 0 && (cursor_row as usize) < screen_lines;
+    let cursor_col_color = if state.window_focused {
+        t.tt_cursor
+    } else {
+        t.text_tertiary
+    };
+    let solid_block_cursor = is_active
+        && cursor_in_view
+        && state.cursor_visible
+        && cursor.shape == CursorShape::Block;
 
     let mut ascii_buf = String::with_capacity(128);
     let mut run_start_col: usize = 0;
@@ -1178,83 +1293,56 @@ fn draw_terminal_grid(
     };
 
     frame.within(grid, |frame| {
-        for indexed in content.display_iter {
-            let row = indexed.point.line.0 + display_offset;
-            if row < 0 || row as usize >= screen_lines {
-                continue;
+        // Pass 1: paint ALL backgrounds & selection fills first so wide chars / Nerd Font icons
+        // are never clipped by the following cell's background (matching Winc `view/terminal.rs`).
+        for cell in &cells {
+            if let Some(bg_col) = cell.bg {
+                let x = grid.x + cell.col as f32 * cell_w;
+                let y = grid.y + cell.row as f32 * line_h;
+                let span_w = cell_w * if cell.wide { 2.0 } else { 1.0 };
+                frame.rect(Rect::new(x, y, span_w, line_h), bg_col);
             }
-            let col = indexed.point.column.0;
-            let cell = indexed.cell;
-            let flags = cell.flags;
+        }
 
-            if flags.contains(CellFlags::WIDE_CHAR_SPACER) {
-                continue;
-            }
+        // Solid block cursor is drawn before glyphs so the character under it renders crisp & inverted.
+        if solid_block_cursor {
+            let cx = grid.x + cursor_col as f32 * cell_w;
+            let cy = grid.y + cursor_row as f32 * line_h;
+            let cursor_wide = cells
+                .iter()
+                .find(|c| c.row == cursor_row && c.col == cursor_col)
+                .is_some_and(|c| c.wide);
+            let cw = cell_w * if cursor_wide { 2.0 } else { 1.0 };
+            frame.rounded(
+                Rect::new(cx, cy + 1.0, cw, (line_h - 2.0).max(4.0)),
+                2.0,
+                cursor_col_color,
+            );
+        }
 
-            let mut fg = resolve_ansi_color(cell.fg, t, true, flags.contains(CellFlags::BOLD));
-            let mut bg = resolve_ansi_color(cell.bg, t, false, false);
-            let mut bg_is_default = matches!(cell.bg, AnsiColor::Named(NamedColor::Background));
+        // Pass 2: draw all glyphs, underlines, and strikeouts.
+        for i in 0..cells.len() {
+            let cell = cells[i];
+            let x = grid.x + cell.col as f32 * cell_w;
+            let y = grid.y + cell.row as f32 * line_h;
+            let span_w = cell_w * if cell.wide { 2.0 } else { 1.0 };
+            let on_block_cursor =
+                solid_block_cursor && cell.row == cursor_row && cell.col == cursor_col;
+            let fg = if on_block_cursor { card_bg } else { cell.fg };
 
-            if flags.contains(CellFlags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-                bg_is_default = false;
-            }
-            if flags.contains(CellFlags::DIM) {
-                fg = Theme::dim_color(fg, card_bg, 0.42);
-            }
-            if dim_factor > 0.0 {
-                fg = Theme::dim_color(fg, card_bg, dim_factor);
-                if !bg_is_default {
-                    bg = Theme::dim_color(bg, card_bg, dim_factor);
-                }
-            }
-
-            let is_selected = selection
-                .as_ref()
-                .is_some_and(|sel| sel.contains_cell(&indexed, cursor.point, cursor.shape));
-
-            let x = grid.x + col as f32 * cell_w;
-            let y = grid.y + row as f32 * line_h;
-            let wide = flags.contains(CellFlags::WIDE_CHAR);
-            let span_cells = if wide { 2 } else { 1 };
-            let span_w = cell_w * span_cells as f32;
-
-            if is_selected {
-                flush_run(
-                    frame,
-                    &mut ascii_buf,
-                    run_row,
-                    run_start_col,
-                    run_font,
-                    run_fg,
-                );
-                frame.rect(Rect::new(x, y, span_w, line_h), t.tt_selection_bg);
-            } else if !bg_is_default {
-                flush_run(
-                    frame,
-                    &mut ascii_buf,
-                    run_row,
-                    run_start_col,
-                    run_font,
-                    run_fg,
-                );
-                frame.rect(Rect::new(x, y, span_w, line_h), bg);
-            }
-
-            let c = cell.c;
             let mut cell_font = base_font;
-            if flags.contains(CellFlags::BOLD) {
+            if cell.bold {
                 cell_font = cell_font.weight(FontWeight::BOLD);
             }
-            if flags.contains(CellFlags::ITALIC) {
+            if cell.italic {
                 cell_font = cell_font.italic();
             }
 
-            if !flags.contains(CellFlags::HIDDEN) && c != '\0' {
-                if !wide && c.is_ascii() && !c.is_ascii_control() {
+            if !cell.hidden && cell.c != '\0' {
+                if !cell.wide && cell.c.is_ascii() && !cell.c.is_ascii_control() {
                     let contiguous = !ascii_buf.is_empty()
-                        && row == run_row
-                        && col == run_start_col + ascii_buf.len()
+                        && cell.row == run_row
+                        && cell.col == run_start_col + ascii_buf.len()
                         && fg == run_fg
                         && cell_font == run_font;
                     if !contiguous {
@@ -1266,12 +1354,12 @@ fn draw_terminal_grid(
                             run_font,
                             run_fg,
                         );
-                        run_row = row;
-                        run_start_col = col;
+                        run_row = cell.row;
+                        run_start_col = cell.col;
                         run_fg = fg;
                         run_font = cell_font;
                     }
-                    ascii_buf.push(c);
+                    ascii_buf.push(cell.c);
                 } else {
                     flush_run(
                         frame,
@@ -1281,18 +1369,33 @@ fn draw_terminal_grid(
                         run_font,
                         run_fg,
                     );
-                    if c != ' ' {
-                        let span = if wide {
-                            CellSpan::new(2)
+                    if cell.c != ' ' {
+                        let spare = if !cell.wide && is_pua_icon(cell.c) {
+                            let next_is_spare_space = cells.get(i + 1).is_some_and(|next| {
+                                next.row == cell.row
+                                    && next.col == cell.col + 1
+                                    && next.c == ' '
+                                    && next.bg == cell.bg
+                                    && !next.underline
+                                    && !next.strikeout
+                            });
+                            usize::from(next_is_spare_space)
                         } else {
-                            CellSpan::new(1).with_spare(1)
+                            0
+                        };
+                        let span = if cell.wide {
+                            CellSpan::new(2)
+                        } else if spare > 0 {
+                            CellSpan::new(1).with_spare(spare)
+                        } else {
+                            CellSpan::new(1)
                         };
                         frame.cell_char_in(
                             cell_font,
                             (x, y + baseline_off),
                             cell_w,
                             span,
-                            c,
+                            cell.c,
                             fg,
                             grid,
                         );
@@ -1309,7 +1412,7 @@ fn draw_terminal_grid(
                 );
             }
 
-            if flags.contains(CellFlags::UNDERLINE) {
+            if cell.underline {
                 flush_run(
                     frame,
                     &mut ascii_buf,
@@ -1320,7 +1423,7 @@ fn draw_terminal_grid(
                 );
                 frame.rect(Rect::new(x, y + baseline_off + 2.0, span_w, 1.0), fg);
             }
-            if flags.contains(CellFlags::STRIKEOUT) {
+            if cell.strikeout {
                 flush_run(
                     frame,
                     &mut ascii_buf,
@@ -1341,16 +1444,14 @@ fn draw_terminal_grid(
             run_fg,
         );
 
-        // Cursor: active bar cursor + hollow outline on unfocused split panes (matching Rex screenshot!).
-        let cursor_row = cursor.point.line.0 + display_offset;
-        let cursor_col = cursor.point.column.0;
-        let cursor_rect = if cursor_row >= 0 && (cursor_row as usize) < screen_lines {
+        // Pass 3: Cursor overlay (respects live DECSCUSR shapes from nvim/TUI apps) + IME preedit.
+        let cursor_rect = if cursor_in_view {
             let cx = grid.x + cursor_col as f32 * cell_w;
             let cy = grid.y + cursor_row as f32 * line_h;
             let r = Rect::new(cx, cy, cell_w, line_h);
             if cursor.shape != CursorShape::Hidden {
                 if !is_active {
-                    // Inactive pane shows quiet hollow outline cursor (seen in user's Rex screenshot!).
+                    // Inactive pane shows quiet hollow outline cursor (matching Rex/nex).
                     frame.stroke_rounded(
                         Rect::new(
                             cx + 0.5,
@@ -1363,54 +1464,36 @@ fn draw_terminal_grid(
                         t.tt_cursor.alpha(0.65),
                         grid,
                     );
-                } else if state.cursor_visible {
-                    let col = if state.window_focused {
-                        t.tt_cursor
-                    } else {
-                        t.text_tertiary
-                    };
-                    let shape = match cursor.shape {
-                        CursorShape::Hidden => CursorShape::Hidden,
-                        CursorShape::HollowBlock => CursorShape::HollowBlock,
-                        _ => match state.config.cursor_style {
-                            CursorStylePref::Bar => CursorShape::Beam,
-                            CursorStylePref::Block => CursorShape::Block,
-                            CursorStylePref::Underline => CursorShape::Underline,
-                        },
-                    };
-                    match shape {
+                } else if state.cursor_visible && !solid_block_cursor {
+                    match cursor.shape {
                         CursorShape::Beam => {
                             frame.rounded(
                                 Rect::new(cx, cy + 1.0, 2.0, (line_h - 2.0).max(4.0)),
                                 1.0,
-                                col,
+                                cursor_col_color,
                             );
                         }
                         CursorShape::Underline => {
-                            frame.rect(Rect::new(cx, cy + line_h - 2.0, cell_w, 2.0), col);
+                            frame.rect(
+                                Rect::new(cx, cy + line_h - 2.0, cell_w, 2.0),
+                                cursor_col_color,
+                            );
                         }
                         CursorShape::HollowBlock => {
                             frame.stroke_rounded(
-                                Rect::new(cx, cy + 1.0, cell_w, line_h - 2.0),
+                                Rect::new(cx + 0.5, cy + 1.0, (cell_w - 1.0).max(4.0), (line_h - 2.0).max(4.0)),
                                 2.0,
                                 StrokeStyle::new(1.0),
-                                col,
+                                cursor_col_color,
                                 grid,
                             );
                         }
-                        CursorShape::Block => {
-                            frame.rounded(
-                                Rect::new(cx, cy + 1.0, cell_w, line_h - 2.0),
-                                2.0,
-                                col.alpha(0.72),
-                            );
-                        }
-                        CursorShape::Hidden => {}
+                        CursorShape::Block | CursorShape::Hidden => {}
                     }
                 }
             }
 
-            // Inline Fcitx IME preedit composition overlay right at cursor.
+            // Inline Fcitx / system IME preedit composition overlay right at cursor.
             if is_active && !state.preedit.is_empty() {
                 let pre_w = (frame.measure(base_font, state.preedit) + 10.0).max(cell_w * 2.0);
                 let pre_x = cx.min((grid.x + grid.w - pre_w).max(grid.x));
@@ -1424,7 +1507,10 @@ fn draw_terminal_grid(
                     t.text,
                     pre_rect,
                 );
-                let caret_prefix = &state.preedit[..state.preedit_caret.min(state.preedit.len())];
+                let caret_byte = state
+                    .preedit
+                    .floor_char_boundary(state.preedit_caret.min(state.preedit.len()));
+                let caret_prefix = &state.preedit[..caret_byte];
                 let caret_x = pre_x + 1.0 + frame.measure(base_font, caret_prefix);
                 frame.rect(
                     Rect::new(caret_x, cy + 2.0, 1.5, (line_h - 4.0).max(4.0)),
@@ -1442,15 +1528,21 @@ fn draw_terminal_grid(
             let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
             let w = frame.measure(f, &msg) + 14.0;
             let pill = Rect::new(grid.x + grid.w - w - 10.0, grid.y + 4.0, w, 20.0);
-            frame.rounded(pill, 10.0, t.raised);
+            let pill_hovered = is_hovered(state.hover_pos, pill);
+            frame.rounded(pill, 10.0, if pill_hovered { t.hover } else { t.raised });
             stroke_rounded_clean(frame, pill, 10.0, 1.0, t.border);
             frame.text(
                 f,
                 (pill.x + 7.0, text_baseline_in(frame, f, pill)),
                 &msg,
-                t.text_secondary,
+                if pill_hovered {
+                    t.text
+                } else {
+                    t.text_secondary
+                },
                 pill,
             );
+            hits.items.push((pill, HitAction::ScrollToBottom(pane.id)));
         }
 
         cursor_rect
@@ -1503,6 +1595,12 @@ fn draw_context_menu(
                     disabled: idx + 1 >= len,
                 },
                 Entry::Sep,
+                Entry::Item {
+                    label: "关闭其他标签",
+                    shortcut: "",
+                    action: HitAction::CloseOtherTabs(idx),
+                    disabled: len < 2,
+                },
                 Entry::Item {
                     label: "关闭标签",
                     shortcut: "Ctrl+Shift+W",
@@ -1597,7 +1695,12 @@ fn draw_context_menu(
             .sum::<f32>();
 
     let mx = menu.x.min((bounds.w - menu_w - 8.0).max(8.0)).max(8.0);
-    let my = menu.y.min((bounds.h - menu_h - 8.0).max(8.0)).max(8.0);
+    // Flip upward above the pointer when near the bottom edge (matching Winc `popup_menu.rs`).
+    let mut my = menu.y;
+    if my + menu_h > bounds.h - 8.0 && my - menu_h >= 8.0 {
+        my -= menu_h;
+    }
+    let my = my.clamp(8.0, (bounds.h - menu_h - 8.0).max(8.0));
     let panel = Rect::new(mx, my, menu_w, menu_h);
 
     // Multi-layer soft ambient shadow + Winc popover panel (`r = 8`, matching CPUI menus).

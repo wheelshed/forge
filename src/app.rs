@@ -22,7 +22,9 @@ use winit::window::{
 use crate::config::{Config, UpdateMode};
 use crate::fonts::build_font_set;
 use crate::install::detect_install_kind;
-use crate::keys::{TermMouseButton, TermMouseGesture, encode_key, encode_mouse, encode_paste};
+use crate::keys::{
+    TermMouseButton, TermMouseGesture, encode_key, encode_mouse, encode_paste, shell_quote_path,
+};
 use crate::panes::{Axis, DividerHit, DividerKey, PaneId, Toward};
 use crate::pty::{SpawnGrid, UserEvent};
 use crate::render::{
@@ -101,10 +103,12 @@ struct ForgeApp {
     need_redraw: bool,
     need_resize_sync: bool,
     clipboard: Option<arboard::Clipboard>,
+    ime_allowed_sent: Option<bool>,
+    ime_area_sent: Option<(Rect, f64)>,
+    last_ime_pane: Option<PaneId>,
+    last_reported_focus: Option<PaneId>,
     #[cfg(all(unix, not(target_os = "macos")))]
     xim_active: bool,
-    #[cfg(all(unix, not(target_os = "macos")))]
-    last_ime_pane: Option<PaneId>,
 }
 
 impl ForgeApp {
@@ -146,10 +150,12 @@ impl ForgeApp {
             need_redraw: true,
             need_resize_sync: true,
             clipboard: None,
+            ime_allowed_sent: None,
+            ime_area_sent: None,
+            last_ime_pane: None,
+            last_reported_focus: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             xim_active: false,
-            #[cfg(all(unix, not(target_os = "macos")))]
-            last_ime_pane: None,
         }
     }
 
@@ -252,29 +258,84 @@ impl ForgeApp {
         self.need_resize_sync = false;
     }
 
+    fn sync_focus_reporting(&mut self) {
+        let desired = if self.window_focused && !self.settings_open && self.context_menu.is_none() {
+            self.workspace.active_pane_id()
+        } else {
+            None
+        };
+        if desired == self.last_reported_focus {
+            return;
+        }
+        if let Some(old_id) = self.last_reported_focus
+            && let Some(pane) = self.workspace.panes.get(&old_id)
+            && pane.mode().contains(TermMode::FOCUS_IN_OUT)
+        {
+            pane.write_bytes(b"\x1b[O".to_vec());
+        }
+        if let Some(new_id) = desired
+            && let Some(pane) = self.workspace.panes.get(&new_id)
+            && pane.mode().contains(TermMode::FOCUS_IN_OUT)
+        {
+            pane.write_bytes(b"\x1b[I".to_vec());
+        }
+        self.last_reported_focus = desired;
+    }
+
     fn sync_ime_spot(&mut self) {
         let Some(window) = &self.window else {
             return;
         };
         let enabled = !self.settings_open && self.context_menu.is_none();
         let cursor_rect = self.hits.active_cursor_rect;
+        let cur_pane = self.workspace.active_pane_id();
+        let switched = self.last_ime_pane != cur_pane;
+        self.last_ime_pane = cur_pane;
+
+        if (!enabled || switched) && !self.preedit.is_empty() {
+            self.preedit.clear();
+            self.preedit_caret = 0;
+        }
+
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let cur_pane = self.workspace.active_pane_id();
-            let switched = self.last_ime_pane != cur_pane;
-            self.last_ime_pane = cur_pane;
+            let prev_xim = self.xim_active;
             self.xim_active = crate::x11::xim::sync(window, enabled, cursor_rect, switched);
             if self.xim_active {
+                self.ime_allowed_sent = None;
+                self.ime_area_sent = None;
                 self.drain_xim_text();
                 return;
             }
+            if prev_xim {
+                self.ime_allowed_sent = None;
+                self.ime_area_sent = None;
+            }
         }
-        window.set_ime_allowed(enabled);
-        if let Some(cursor_rect) = cursor_rect {
-            window.set_ime_cursor_area(
-                LogicalPosition::new(cursor_rect.x as f64, cursor_rect.y as f64),
-                LogicalSize::new(cursor_rect.w.max(2.0) as f64, cursor_rect.h.max(16.0) as f64),
-            );
+
+        // Cache IME state/area on macOS & Wayland fallback (aligned with CPUI `app/view.rs`) so
+        // 750ms cursor blinks do not spam `set_ime_allowed` and flicker candidate windows.
+        let changed = self.ime_allowed_sent != Some(enabled);
+        if changed || switched {
+            if switched && enabled {
+                window.set_ime_allowed(false);
+                self.ime_area_sent = None;
+            }
+            window.set_ime_allowed(enabled);
+            self.ime_allowed_sent = Some(enabled);
+            if changed {
+                self.ime_area_sent = None;
+            }
+        }
+        if enabled && let Some(cursor_rect) = cursor_rect {
+            let sent = (cursor_rect, window.scale_factor());
+            if self.ime_area_sent != Some(sent) {
+                window.set_ime_cursor_area(
+                    LogicalPosition::new(cursor_rect.x as f64, cursor_rect.y as f64),
+                    LogicalSize::new(cursor_rect.w.max(2.0) as f64, cursor_rect.h.max(16.0) as f64),
+                );
+                self.ime_area_sent = Some(sent);
+            }
         }
     }
 
@@ -465,7 +526,29 @@ impl ForgeApp {
     }
 
     fn edge_resize_direction(&self, x: f32, y: f32) -> Option<ResizeDirection> {
-        if self.settings_open || self.context_menu.is_some() || self.window_maximized() {
+        if self.settings_open
+            || self.context_menu.is_some()
+            || self.window_maximized()
+            || self.dragging_divider.is_some()
+            || self.dragging_sidebar
+            || self.dragging_scrollbar.is_some()
+            || self.selecting_pane.is_some()
+            || self.mouse_report_pane.is_some()
+        {
+            return None;
+        }
+        // Keep titlebar & window control buttons clickable right up to their edges (CPUI `view.rs`).
+        if matches!(
+            self.hits.hit_action(x, y),
+            Some(
+                HitAction::WindowClose
+                    | HitAction::WindowToggleMaximize
+                    | HitAction::WindowMinimize
+                    | HitAction::ToggleSidebar
+                    | HitAction::NewTab
+                    | HitAction::ToggleSettings
+            )
+        ) {
             return None;
         }
         let window = self.window.as_ref()?;
@@ -547,6 +630,11 @@ impl ForgeApp {
                 self.need_resize_sync = true;
                 self.request_redraw();
             }
+            HitAction::CloseOtherTabs(idx) => {
+                self.workspace.close_other_tabs(idx);
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
             HitAction::MoveTabUp(idx) => {
                 self.workspace.move_tab(idx, -1);
                 self.request_redraw();
@@ -607,6 +695,12 @@ impl ForgeApp {
                 self.reset_blink();
                 self.request_redraw();
             }
+            HitAction::ScrollToBottom(id) => {
+                if let Some(pane) = self.workspace.panes.get(&id) {
+                    pane.scroll_to_bottom();
+                }
+                self.request_redraw();
+            }
             HitAction::ContextDismiss => {
                 self.request_redraw();
             }
@@ -662,12 +756,18 @@ impl ForgeApp {
             HitAction::SettingsCursorStyle(style) => {
                 self.config.cursor_style = style;
                 let _ = self.config.save();
+                for pane in self.workspace.panes.values() {
+                    pane.apply_cursor_pref(&self.config);
+                }
                 self.reset_blink();
                 self.request_redraw();
             }
             HitAction::SettingsToggleBlink => {
                 self.config.cursor_blink = !self.config.cursor_blink;
                 let _ = self.config.save();
+                for pane in self.workspace.panes.values() {
+                    pane.apply_cursor_pref(&self.config);
+                }
                 self.reset_blink();
                 self.request_redraw();
             }
@@ -783,26 +883,46 @@ impl ForgeApp {
             return true;
         }
 
-        // Shift+PageUp / Shift+PageDown scroll history.
+        // Shift+PageUp/PageDown/Home/End scroll history outside alternate screen (ELYTerminal).
         if shift && !ctrl && !alt && !cmd {
-            match event.logical_key {
-                Key::Named(NamedKey::PageUp) => {
-                    if let Some(p) = self.workspace.active_pane() {
-                        let step = (p.rows / 2).max(1) as i32;
-                        p.scroll_lines(step);
+            let in_alt = self
+                .workspace
+                .active_pane()
+                .is_some_and(|p| p.mode().contains(TermMode::ALT_SCREEN));
+            if !in_alt {
+                match event.logical_key {
+                    Key::Named(NamedKey::PageUp) => {
+                        if let Some(p) = self.workspace.active_pane() {
+                            let step = (p.rows.saturating_sub(1)).max(1) as i32;
+                            p.scroll_lines(step);
+                        }
+                        self.request_redraw();
+                        return true;
                     }
-                    self.request_redraw();
-                    return true;
-                }
-                Key::Named(NamedKey::PageDown) => {
-                    if let Some(p) = self.workspace.active_pane() {
-                        let step = (p.rows / 2).max(1) as i32;
-                        p.scroll_lines(-step);
+                    Key::Named(NamedKey::PageDown) => {
+                        if let Some(p) = self.workspace.active_pane() {
+                            let step = (p.rows.saturating_sub(1)).max(1) as i32;
+                            p.scroll_lines(-step);
+                        }
+                        self.request_redraw();
+                        return true;
                     }
-                    self.request_redraw();
-                    return true;
+                    Key::Named(NamedKey::Home) => {
+                        if let Some(p) = self.workspace.active_pane() {
+                            p.scroll_to_top();
+                        }
+                        self.request_redraw();
+                        return true;
+                    }
+                    Key::Named(NamedKey::End) => {
+                        if let Some(p) = self.workspace.active_pane() {
+                            p.scroll_to_bottom();
+                        }
+                        self.request_redraw();
+                        return true;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 
@@ -986,6 +1106,14 @@ impl ForgeApp {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
+        let effective_hover = if self.dragging_divider.is_some()
+            || self.dragging_sidebar
+            || self.dragging_scrollbar.is_some()
+        {
+            None
+        } else {
+            self.hover_pos
+        };
         let state = RenderState {
             workspace: &self.workspace,
             tabs: self.hits.tabs,
@@ -993,7 +1121,7 @@ impl ForgeApp {
             theme,
             update_state: &self.updater.state,
             supports_silent_auto: self.updater.supports_silent_auto(),
-            hover_pos: self.hover_pos,
+            hover_pos: effective_hover,
             cursor_visible: self.cursor_visible,
             preedit: &self.preedit,
             preedit_caret: self.preedit_caret,
@@ -1024,6 +1152,7 @@ impl ForgeApp {
             self.sync_pane_sizes();
             self.request_redraw();
         }
+        self.sync_focus_reporting();
         self.sync_ime_spot();
     }
 }
@@ -1234,6 +1363,8 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
+                self.ime_area_sent = None;
+                self.sync_focus_reporting();
                 #[cfg(all(unix, not(target_os = "macos")))]
                 if let Some(w) = &self.window {
                     crate::x11::xim::focus(w, focused);
@@ -1245,6 +1376,18 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 }
                 self.reset_blink();
                 self.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => {
+                if !self.settings_open
+                    && let Some(pane) = self.workspace.active_pane()
+                {
+                    let quoted = shell_quote_path(&path);
+                    pane.clear_selection();
+                    pane.scroll_to_bottom();
+                    pane.write_bytes(quoted.into_bytes());
+                    self.reset_blink();
+                    self.request_redraw();
+                }
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();

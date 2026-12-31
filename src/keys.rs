@@ -84,10 +84,12 @@ pub fn encode_key(event: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> O
             } else {
                 format!("\x1b[27;{xterm_mod};9~").into_bytes()
             }),
-            NamedKey::Escape => Some(if alt_only {
+            NamedKey::Escape => Some(if !modified {
+                b"\x1b".to_vec()
+            } else if alt_only {
                 b"\x1b\x1b".to_vec()
             } else {
-                b"\x1b".to_vec()
+                format!("\x1b[27;{xterm_mod};27~").into_bytes()
             }),
             NamedKey::Backspace => {
                 let b = if ctrl { 0x08 } else { 0x7f };
@@ -148,7 +150,7 @@ fn ctrl_byte(ch: char) -> Option<u8> {
         '[' | '3' => Some(0x1b),
         '\\' | '4' => Some(0x1c),
         ']' | '5' => Some(0x1d),
-        '^' | '6' => Some(0x1e),
+        '^' | '6' | '~' => Some(0x1e),
         '_' | '/' | '7' => Some(0x1f),
         '?' | '8' => Some(0x7f),
         _ => None,
@@ -162,6 +164,20 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
         format!("\x1b[200~{sanitized}\x1b[201~").into_bytes()
     } else {
         text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    }
+}
+
+/// POSIX-quotes a dropped filesystem path for pasting into a shell prompt (aligned with ELYTerminal).
+pub fn shell_quote_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    let safe = !raw.is_empty()
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b':'));
+    if safe {
+        format!("{raw} ")
+    } else {
+        format!("'{}' ", raw.replace('\'', "'\\''"))
     }
 }
 
@@ -267,8 +283,17 @@ mod tests {
         assert_eq!(ctrl_byte('C'), Some(0x03));
         assert_eq!(ctrl_byte('d'), Some(0x04));
         assert_eq!(ctrl_byte('['), Some(0x1b));
+        assert_eq!(ctrl_byte('~'), Some(0x1e));
         assert_eq!(encode_paste("a\nb", false), b"a\rb");
         assert_eq!(encode_paste("a\x1bb", true), b"\x1b[200~ab\x1b[201~");
+        assert_eq!(
+            shell_quote_path(std::path::Path::new("/tmp/foo.txt")),
+            "/tmp/foo.txt "
+        );
+        assert_eq!(
+            shell_quote_path(std::path::Path::new("/tmp/my file's.txt")),
+            "'/tmp/my file'\\''s.txt' "
+        );
     }
 
     #[test]

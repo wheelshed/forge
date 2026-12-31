@@ -147,6 +147,20 @@ impl Workspace {
         false
     }
 
+    pub fn close_other_tabs(&mut self, keep_idx: usize) {
+        if keep_idx >= self.tabs.len() || self.tabs.len() <= 1 {
+            return;
+        }
+        let kept = self.tabs.swap_remove(keep_idx);
+        for tab in self.tabs.drain(..) {
+            for id in tab.layout.order() {
+                self.panes.remove(&id);
+            }
+        }
+        self.tabs.push(kept);
+        self.active_tab = 0;
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active_tab)
     }

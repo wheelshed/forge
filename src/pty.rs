@@ -117,6 +117,8 @@ pub struct PtyPane {
     pub cwd: PathBuf,
     pub cols: usize,
     pub rows: usize,
+    cell_w: u16,
+    cell_h: u16,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -193,6 +195,8 @@ impl PtyPane {
             cwd,
             cols,
             rows,
+            cell_w: grid.cell_w.max(1),
+            cell_h: grid.cell_h.max(1),
         })
     }
 
@@ -226,6 +230,8 @@ impl PtyPane {
             cwd: cwd.into(),
             cols,
             rows,
+            cell_w: 8,
+            cell_h: 16,
         }
     }
 
@@ -285,21 +291,34 @@ impl PtyPane {
     pub fn resize(&mut self, cols: usize, rows: usize, cell_w: u16, cell_h: u16) {
         let cols = cols.max(10);
         let rows = rows.max(4);
-        if cols == self.cols && rows == self.rows {
+        let cell_w = cell_w.max(1);
+        let cell_h = cell_h.max(1);
+        if cols == self.cols && rows == self.rows && cell_w == self.cell_w && cell_h == self.cell_h
+        {
             return;
         }
+        let grid_changed = cols != self.cols || rows != self.rows;
         self.cols = cols;
         self.rows = rows;
-        let size = TermSize::new(cols, rows);
-        self.term.lock().resize(size);
+        self.cell_w = cell_w;
+        self.cell_h = cell_h;
+        if grid_changed {
+            let size = TermSize::new(cols, rows);
+            self.term.lock().resize(size);
+        }
         if let Some(notifier) = &self.notifier {
             let _ = notifier.0.send(Msg::Resize(WindowSize {
                 num_lines: rows as u16,
                 num_cols: cols as u16,
-                cell_width: cell_w.max(1),
-                cell_height: cell_h.max(1),
+                cell_width: cell_w,
+                cell_height: cell_h,
             }));
         }
+    }
+
+    pub fn apply_cursor_pref(&self, config: &Config) {
+        let cfg = build_term_config(config);
+        self.term.lock().set_options(cfg);
     }
 
     pub fn scroll_lines(&self, delta: i32) {
@@ -307,6 +326,10 @@ impl PtyPane {
             return;
         }
         self.term.lock().scroll_display(Scroll::Delta(delta));
+    }
+
+    pub fn scroll_to_top(&self) {
+        self.term.lock().scroll_display(Scroll::Top);
     }
 
     pub fn scroll_to_bottom(&self) {
