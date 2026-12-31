@@ -1944,16 +1944,16 @@ fn draw_settings_modal(
         nav_rect,
     );
 
-    let nav_items: &[(SettingsPage, &str, Icon, Color)] = &[
-        (SettingsPage::General, "通用", Icon::Gear, t.text_secondary),
-        (SettingsPage::Themes, "主题", Icon::Palette, t.accent),
-        (SettingsPage::Terminal, "终端", Icon::Terminal, t.success),
-        (SettingsPage::Shortcuts, "快捷键", Icon::Command, t.ansi[5]),
+    let nav_items: &[(SettingsPage, &str, Icon)] = &[
+        (SettingsPage::General, "通用", Icon::Gear),
+        (SettingsPage::Themes, "主题", Icon::Palette),
+        (SettingsPage::Terminal, "终端", Icon::Terminal),
+        (SettingsPage::Shortcuts, "快捷键", Icon::Command),
     ];
 
     let mut ny = nav_rect.y + header_h + 2.0;
     let nav_f = Font::ui(TYPE_BODY);
-    for &(page, label, icon, tone) in nav_items {
+    for &(page, label, icon) in nav_items {
         let row = Rect::new(nav_rect.x + 10.0, ny, nav_w - 20.0, 32.0);
         let selected = state.settings_page == page;
         let hovered = is_hovered(state.hover_pos, row);
@@ -1963,10 +1963,16 @@ fn draw_settings_modal(
             frame.rounded(row, 6.0, t.hover);
         }
 
-        // Colored rounded category icon tile (`r = 5`).
-        let tile = Rect::new(row.x + 6.0, row.y + 6.0, 20.0, 20.0);
-        frame.rounded(tile, 5.0, tone.alpha(0.18));
-        draw_icon(frame, icon, tile, tone);
+        // Restrained monochrome line icon (aligned with Winc / CPUI / sidebar tabs).
+        let icon_r = Rect::new(row.x + 8.0, row.y + 8.0, 16.0, 16.0);
+        let icon_col = if selected {
+            t.accent
+        } else if hovered {
+            t.text
+        } else {
+            t.text_secondary
+        };
+        draw_icon(frame, icon, icon_r, icon_col);
 
         let f = if selected {
             nav_f.weight(FontWeight::MEDIUM)
@@ -1975,9 +1981,13 @@ fn draw_settings_modal(
         };
         frame.text(
             f,
-            (row.x + 34.0, text_baseline_in(frame, f, row)),
+            (row.x + 30.0, text_baseline_in(frame, f, row)),
             label,
-            if selected { t.text } else { t.text_secondary },
+            if selected || hovered {
+                t.text
+            } else {
+                t.text_secondary
+            },
             row,
         );
         hits.items.push((row, HitAction::SettingsNav(page)));
