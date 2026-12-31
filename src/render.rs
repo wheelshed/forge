@@ -327,6 +327,7 @@ pub struct RenderState<'a> {
     pub settings_page: SettingsPage,
     pub system_dark: bool,
     pub mono_fonts: &'a [String],
+    pub proxy_summary: Option<&'a str>,
     pub font_list_scroll: f32,
     pub context_menu: Option<&'a ContextMenu>,
     pub window_focused: bool,
@@ -462,21 +463,6 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
         draw_context_menu(frame, state, menu, bounds, &mut hits);
     }
 
-    // Crisp 1px outer border for frameless CSD window when not maximized (matching Flint).
-    if !state.window_maximized {
-        let border = t.border;
-        frame.rect(Rect::new(0.0, 0.0, bounds.w, 1.0), border);
-        frame.rect(
-            Rect::new(0.0, (bounds.h - 1.0).max(0.0), bounds.w, 1.0),
-            border,
-        );
-        frame.rect(Rect::new(0.0, 0.0, 1.0, bounds.h), border);
-        frame.rect(
-            Rect::new((bounds.w - 1.0).max(0.0), 0.0, 1.0, bounds.h),
-            border,
-        );
-    }
-
     hits
 }
 
@@ -572,22 +558,20 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         HitAction::NewTab,
     );
 
-    // Subtle host/session header aligned with the tab icons below.
+    // Subtle Flint-style Chinese section header aligned with tab rows below.
     let session_y = rect.y + top_h + 2.0;
     let sec_font = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
-    let host_row = Rect::new(rect.x + 12.0, session_y, rect.w - 24.0, 22.0);
-    let host_icon_r = Rect::new(rect.x + 13.0, session_y + 4.0, 14.0, 14.0);
-    draw_icon(frame, Icon::Laptop, host_icon_r, t.text_tertiary);
+    let host_row = Rect::new(rect.x + 14.0, session_y, rect.w - 28.0, 18.0);
     frame.text(
         sec_font,
-        (rect.x + 32.0, text_baseline_in(frame, sec_font, host_row)),
-        "Local",
-        t.text_secondary,
+        (host_row.x, text_baseline_in(frame, sec_font, host_row)),
+        "会话",
+        t.text_tertiary,
         rect,
     );
 
-    let footer_h = 46.0;
-    let list_top = session_y + 28.0;
+    let footer_h = 44.0;
+    let list_top = session_y + 22.0;
     let list_clip = Rect::new(
         rect.x,
         list_top,
@@ -617,13 +601,20 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
                 frame.rounded(row, 6.0, t.hover);
             }
 
-            // Signature `20×20` dark rounded badge with emerald `>_`.
-            let badge = Rect::new(row.x + 5.0, row.y + 5.0, 20.0, 20.0);
-            draw_terminal_badge(frame, badge, t);
+            // Crisp `>_` glyph aligned with the pane header (clean in both light & dark themes).
+            let icon_r = Rect::new(row.x + 7.0, row.y + 7.0, 16.0, 16.0);
+            let icon_col = if active {
+                t.accent
+            } else if hovered {
+                t.text
+            } else {
+                t.text_secondary
+            };
+            draw_icon(frame, Icon::Terminal, icon_r, icon_col);
 
             let (title, cwd) = state.workspace.tab_header(tab);
             let show_close = hovered && state.workspace.tabs.len() > 1;
-            let text_left = row.x + 31.0;
+            let text_left = row.x + 28.0;
             let text_right = if show_close {
                 row.x + row.w - 26.0
             } else {
@@ -681,43 +672,25 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         }
     });
 
-    // Bottom settings row aligned flush with the bottom of the terminal card (`OUTER_GAP` = 8px).
-    let settings_row = Rect::new(
+    // Bottom icon-only gear button aligned vertically with top-left `Sidebar` toggle (`x = 8`,
+    // `26×26`), flush with the bottom of the terminal card (`OUTER_GAP = 8px`).
+    let gear_btn = Rect::new(
         rect.x + 8.0,
-        rect.y + rect.h - OUTER_GAP - 30.0,
-        rect.w - 16.0,
-        30.0,
+        rect.y + rect.h - OUTER_GAP - 26.0,
+        26.0,
+        26.0,
     );
-    let settings_hovered = is_hovered(state.hover_pos, settings_row);
-    if state.settings_open {
-        frame.rounded(settings_row, 6.0, t.selected);
-    } else if settings_hovered {
-        frame.rounded(settings_row, 6.0, t.hover);
-    }
-    let settings_col = if state.settings_open || settings_hovered {
-        t.text
-    } else {
-        t.text_secondary
-    };
-    let gear_r = Rect::new(settings_row.x + 5.0, settings_row.y + 5.0, 20.0, 20.0);
-    draw_icon(frame, Icon::Gear, gear_r, settings_col);
-    let settings_font = if state.settings_open {
-        ui_13.weight(FontWeight::MEDIUM)
-    } else {
-        ui_13
-    };
-    frame.text(
-        settings_font,
-        (
-            settings_row.x + 31.0,
-            text_baseline_in(frame, settings_font, settings_row),
-        ),
-        "设置",
-        settings_col,
-        settings_row,
+    draw_icon_button(
+        frame,
+        state,
+        gear_btn,
+        Icon::Gear,
+        state.settings_open,
+        hits,
+        HitAction::ToggleSettings,
     );
 
-    // Subtle update pill on the right side of the settings row ONLY when actionable.
+    // Subtle update pill beside the gear button ONLY when actionable.
     let update_badge = match state.update_state {
         UpdateState::Available(_) => Some(("有更新", t.accent)),
         UpdateState::ReadyToRestart(_) => Some(("重启更新", t.success)),
@@ -726,10 +699,10 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
     };
     if let Some((label, color)) = update_badge {
         let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
-        let bw = (frame.measure(f, label) + 14.0).min(78.0);
+        let bw = (frame.measure(f, label) + 14.0).min((rect.w - 48.0).max(40.0));
         let badge_r = Rect::new(
-            settings_row.x + settings_row.w - bw - 6.0,
-            settings_row.y + 5.0,
+            gear_btn.x + gear_btn.w + 6.0,
+            gear_btn.y + 3.0,
             bw,
             20.0,
         );
@@ -745,8 +718,8 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
             color,
             badge_r,
         );
+        hits.items.push((badge_r, HitAction::ToggleSettings));
     }
-    hits.items.push((settings_row, HitAction::ToggleSettings));
 }
 
 /// Collapsed horizontal tab toolbar integrated into the frameless titlebar:
@@ -820,11 +793,18 @@ fn draw_collapsed_topbar(
             frame.rounded(pill, 6.0, t.hover);
         }
 
-        let badge = Rect::new(pill.x + 4.0, pill.y + 4.0, 20.0, 20.0);
-        draw_terminal_badge(frame, badge, t);
+        let icon_r = Rect::new(pill.x + 6.0, pill.y + 6.0, 16.0, 16.0);
+        let icon_col = if active {
+            t.accent
+        } else if hovered {
+            t.text
+        } else {
+            t.text_secondary
+        };
+        draw_icon(frame, Icon::Terminal, icon_r, icon_col);
 
         let show_close = hovered && state.workspace.tabs.len() > 1;
-        let text_left = pill.x + 30.0;
+        let text_left = pill.x + 26.0;
         let text_right = if show_close {
             pill.x + pill.w - 24.0
         } else {
@@ -926,28 +906,6 @@ fn draw_selected_pill(frame: &mut Frame<'_>, rect: Rect, t: &Theme, _clip: Rect)
     frame.rounded(rect, 6.0, t.selected);
 }
 
-/// Compact rounded `>_` terminal icon badge aligned with Winc / Flint palette.
-fn draw_terminal_badge(frame: &mut Frame<'_>, rect: Rect, t: &Theme) {
-    let tile_bg = if t.is_dark {
-        t.raised.mix(rgb(255, 255, 255), 0.03)
-    } else {
-        rgb(36, 39, 46)
-    };
-    let tile_rim = if t.is_dark {
-        t.border
-    } else {
-        rgba(0, 0, 0, 28)
-    };
-    let glyph = if t.is_dark {
-        t.success
-    } else {
-        Color::hex(0x5fbfa0)
-    };
-    frame.rounded(rect, 5.0, tile_bg);
-    stroke_rounded_clean(frame, rect, 5.0, 1.0, tile_rim);
-    draw_icon(frame, Icon::Terminal, rect, glyph);
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_pane_card(
     frame: &mut Frame<'_>,
@@ -979,8 +937,12 @@ fn draw_pane_card(
         t.term_bg
     };
 
-    // Clean 1px Winc card border (`border_strong` distinguishes active pane in both dark & light).
-    let rim_col = if is_active { t.border_strong } else { t.border };
+    // Subtle Winc 1px card border (`border_strong` highlights active pane when split).
+    let rim_col = if multi_pane && is_active {
+        t.border_strong
+    } else {
+        t.border
+    };
 
     // Rounded card — header and terminal share ONE seamless surface (NO divider rule).
     frame.rounded(card, CARD_RADIUS, card_bg);
@@ -1787,7 +1749,7 @@ fn draw_settings_modal(
         foot_f,
         (nav_rect.x + 16.0, nav_rect.y + nav_rect.h - 16.0),
         &ver_note,
-        t.text_secondary,
+        t.text_tertiary,
         nav_rect,
     );
 
@@ -1857,164 +1819,54 @@ fn draw_settings_general(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let label_f = Font::ui(TYPE_BODY);
     let label_strong = Font::ui(TYPE_BODY).weight(FontWeight::SEMIBOLD);
     let sub_f = Font::ui(TYPE_CAPTION);
 
-    // Section 1: Updates card (modeled after `huacnlee/nex` `GeneralPage.tsx`)
+    // Section 1: Window & Layout (4 uniform 40px rows, matching Flint's top card rhythm)
     frame.text(
         sec_f,
         (body.x + 2.0, body.y + 12.0),
-        "软件更新",
-        t.text,
+        "窗口与布局",
+        t.text_secondary,
         body,
     );
-    let card1 = Rect::new(body.x, body.y + 22.0, body.w, FORM_ROW_TALL_H * 2.0);
+    let card1 = Rect::new(body.x, body.y + 22.0, body.w, FORM_ROW_H * 4.0);
     draw_settings_card(frame, card1, t);
 
-    // Row 1: Version + status + Check/Download/Restart button
-    let r1 = Rect::new(card1.x, card1.y, card1.w, FORM_ROW_TALL_H);
-    frame.text(
-        label_strong,
-        (r1.x + 14.0, r1.y + 22.0),
-        &format!("Forge v{CURRENT_VERSION}"),
-        t.text,
-        r1,
-    );
-    let status_sub = match state.update_state {
-        UpdateState::Idle => "从 GitHub Releases 检查更新",
-        UpdateState::Checking => "正在连接 GitHub…",
-        UpdateState::UpToDate => "当前已是最新版本",
-        UpdateState::Available(_) => "发现新版本，可立即下载升级",
-        UpdateState::Downloading(_) => "正在下载并校验 SHA-256…",
-        UpdateState::ReadyToRestart(_) => "新版本已就绪，点击重启应用",
-        UpdateState::Error(err) => err.as_str(),
-    };
-    let status_col = if matches!(state.update_state, UpdateState::Error(_)) {
-        t.danger
-    } else {
-        t.text_secondary
-    };
-    frame.text(
-        sub_f,
-        (r1.x + 14.0, r1.y + 39.0),
-        status_sub,
-        status_col,
-        r1,
-    );
-
-    let (btn_label, btn_accent) = match state.update_state {
-        UpdateState::Idle | UpdateState::UpToDate => ("检查更新".to_string(), false),
-        UpdateState::Checking => ("检查中…".to_string(), false),
-        UpdateState::Available(info) => (format!("更新 v{}", info.version), true),
-        UpdateState::Downloading(v) => (format!("下载 v{v}…"), false),
-        UpdateState::ReadyToRestart(v) => (format!("重启 v{v}"), true),
-        UpdateState::Error(_) => ("重试".to_string(), false),
-    };
-    let btn_f = Font::ui(TYPE_LABEL);
-    let bw = (frame.measure(btn_f, &btn_label) + 22.0).clamp(72.0, 140.0);
-    let btn_r = Rect::new(
-        r1.x + r1.w - bw - 14.0,
-        r1.y + (r1.h - 24.0) * 0.5,
-        bw,
-        24.0,
-    );
-    draw_action_pill(
-        frame,
-        state,
-        btn_r,
-        &btn_label,
-        btn_accent,
-        hits,
-        HitAction::SettingsUpdateAction,
-    );
-
-    // Inset hairline divider
-    frame.rect(
-        Rect::new(
-            card1.x + 14.0,
-            card1.y + FORM_ROW_TALL_H,
-            card1.w - 28.0,
-            1.0,
-        ),
-        t.border,
-    );
-
-    // Row 2: Auto-update toggle
-    let r2 = Rect::new(card1.x, card1.y + FORM_ROW_TALL_H, card1.w, FORM_ROW_TALL_H);
-    let auto_on = state.config.update_mode == UpdateMode::Auto && state.supports_silent_auto;
-    let next_mode = if auto_on {
-        UpdateMode::Prompt
-    } else {
-        UpdateMode::Auto
-    };
+    let r1 = Rect::new(card1.x, card1.y, card1.w, FORM_ROW_H);
     frame.text(
         label_f,
-        (r2.x + 14.0, r2.y + 22.0),
-        "自动静默更新",
-        t.text,
-        r2,
-    );
-    let auto_sub = if state.supports_silent_auto {
-        "检测到新版本时后台自动下载，关闭则手动确认"
-    } else {
-        "RPM 安装由系统包管理器负责更新"
-    };
-    frame.text(
-        sub_f,
-        (r2.x + 14.0, r2.y + 39.0),
-        auto_sub,
-        t.text_secondary,
-        r2,
-    );
-    draw_toggle_switch(
-        frame,
-        Rect::new(r2.x + r2.w - 50.0, r2.y + (r2.h - 20.0) * 0.5, 36.0, 20.0),
-        auto_on,
-        t,
-        hits,
-        HitAction::SettingsUpdateMode(next_mode),
-    );
-
-    // Section 2: Interface & Config card (uniform `FORM_ROW_H = 40px`)
-    let y2 = card1.y + card1.h + 18.0;
-    frame.text(sec_f, (body.x + 2.0, y2 + 12.0), "窗口与配置", t.text, body);
-    let card2 = Rect::new(body.x, y2 + 22.0, body.w, FORM_ROW_H * 4.0);
-    draw_settings_card(frame, card2, t);
-
-    let r3 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_H);
-    frame.text(
-        label_f,
-        (r3.x + 14.0, text_baseline_in(frame, label_f, r3)),
+        (r1.x + 14.0, text_baseline_in(frame, label_f, r1)),
         "显示左侧垂直标签栏",
         t.text,
-        r3,
+        r1,
     );
     draw_toggle_switch(
         frame,
-        Rect::new(r3.x + r3.w - 50.0, r3.y + (r3.h - 20.0) * 0.5, 36.0, 20.0),
+        Rect::new(r1.x + r1.w - 50.0, r1.y + (r1.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.sidebar_visible,
         t,
         hits,
         HitAction::SettingsToggleSidebarDefault,
     );
     frame.rect(
-        Rect::new(card2.x + 14.0, card2.y + FORM_ROW_H, card2.w - 28.0, 1.0),
+        Rect::new(card1.x + 14.0, card1.y + FORM_ROW_H, card1.w - 28.0, 1.0),
         t.border,
     );
 
-    let r4 = Rect::new(card2.x, card2.y + FORM_ROW_H, card2.w, FORM_ROW_H);
+    let r2 = Rect::new(card1.x, card1.y + FORM_ROW_H, card1.w, FORM_ROW_H);
     frame.text(
         label_f,
-        (r4.x + 14.0, text_baseline_in(frame, label_f, r4)),
+        (r2.x + 14.0, text_baseline_in(frame, label_f, r2)),
         "非激活分屏自动柔暗",
         t.text,
-        r4,
+        r2,
     );
     draw_toggle_switch(
         frame,
-        Rect::new(r4.x + r4.w - 50.0, r4.y + (r4.h - 20.0) * 0.5, 36.0, 20.0),
+        Rect::new(r2.x + r2.w - 50.0, r2.y + (r2.h - 20.0) * 0.5, 36.0, 20.0),
         state.config.fade_inactive,
         t,
         hits,
@@ -2022,23 +1874,23 @@ fn draw_settings_general(
     );
     frame.rect(
         Rect::new(
-            card2.x + 14.0,
-            card2.y + FORM_ROW_H * 2.0,
-            card2.w - 28.0,
+            card1.x + 14.0,
+            card1.y + FORM_ROW_H * 2.0,
+            card1.w - 28.0,
             1.0,
         ),
         t.border,
     );
 
-    let r5 = Rect::new(card2.x, card2.y + FORM_ROW_H * 2.0, card2.w, FORM_ROW_H);
+    let r3 = Rect::new(card1.x, card1.y + FORM_ROW_H * 2.0, card1.w, FORM_ROW_H);
     frame.text(
         label_f,
-        (r5.x + 14.0, text_baseline_in(frame, label_f, r5)),
+        (r3.x + 14.0, text_baseline_in(frame, label_f, r3)),
         "终端内边距",
         t.text,
-        r5,
+        r3,
     );
-    let pad_seg = Rect::new(r5.x + r5.w - 170.0, r5.y + (r5.h - 24.0) * 0.5, 156.0, 24.0);
+    let pad_seg = Rect::new(r3.x + r3.w - 170.0, r3.y + (r3.h - 24.0) * 0.5, 156.0, 24.0);
     draw_segmented_three(
         frame,
         state,
@@ -2064,31 +1916,186 @@ fn draw_settings_general(
     );
     frame.rect(
         Rect::new(
-            card2.x + 14.0,
-            card2.y + FORM_ROW_H * 3.0,
-            card2.w - 28.0,
+            card1.x + 14.0,
+            card1.y + FORM_ROW_H * 3.0,
+            card1.w - 28.0,
             1.0,
         ),
         t.border,
     );
 
-    let r6 = Rect::new(card2.x, card2.y + FORM_ROW_H * 3.0, card2.w, FORM_ROW_H);
+    let r4 = Rect::new(card1.x, card1.y + FORM_ROW_H * 3.0, card1.w, FORM_ROW_H);
     frame.text(
         label_f,
-        (r6.x + 14.0, text_baseline_in(frame, label_f, r6)),
+        (r4.x + 14.0, text_baseline_in(frame, label_f, r4)),
         "配置文件",
         t.text,
-        r6,
+        r4,
     );
     let path_txt = "~/.config/forge/config.toml";
     let mono_f = Font::mono(TYPE_LABEL);
     let pw = frame.measure(mono_f, path_txt);
     frame.text(
         mono_f,
-        (r6.x + r6.w - 14.0 - pw, text_baseline_in(frame, mono_f, r6)),
+        (r4.x + r4.w - 14.0 - pw, text_baseline_in(frame, mono_f, r4)),
         path_txt,
         t.text_secondary,
-        r6,
+        r4,
+    );
+
+    // Section 2: Software Update & Network (aligned 1:1 with Flint's "软件更新与网络" card)
+    let y2 = card1.y + card1.h + 18.0;
+    frame.text(
+        sec_f,
+        (body.x + 2.0, y2 + 12.0),
+        "软件更新与网络",
+        t.text_secondary,
+        body,
+    );
+    let card2 = Rect::new(body.x, y2 + 22.0, body.w, FORM_ROW_TALL_H + FORM_ROW_H * 2.0);
+    draw_settings_card(frame, card2, t);
+
+    // Row 1: Version + status + Flint-style small button
+    let u1 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_TALL_H);
+    frame.text(
+        label_strong,
+        (u1.x + 14.0, u1.y + 22.0),
+        &format!("Forge v{CURRENT_VERSION}"),
+        t.text,
+        u1,
+    );
+    let status_sub = match state.update_state {
+        UpdateState::Idle => "自动检查 GitHub Releases 更新".to_string(),
+        UpdateState::Checking => "正在检查更新…".to_string(),
+        UpdateState::UpToDate => "当前已是最新版本".to_string(),
+        UpdateState::Available(info) => format!("发现新版本 v{}", info.version),
+        UpdateState::Downloading(v) => format!("正在下载 v{v}…"),
+        UpdateState::ReadyToRestart(v) => format!("v{v} 已就绪，点击重启生效"),
+        UpdateState::Error(err) => err.clone(),
+    };
+    let status_col = if matches!(state.update_state, UpdateState::Error(_)) {
+        t.danger
+    } else {
+        t.text_secondary
+    };
+    frame.text(sub_f, (u1.x + 14.0, u1.y + 39.0), &status_sub, status_col, u1);
+
+    let (btn_label, btn_accent) = match state.update_state {
+        UpdateState::Idle | UpdateState::UpToDate => ("检查更新", false),
+        UpdateState::Checking => ("检查中…", false),
+        UpdateState::Available(_) => ("立即更新", true),
+        UpdateState::Downloading(_) => ("下载中…", false),
+        UpdateState::ReadyToRestart(_) => ("重启生效", true),
+        UpdateState::Error(_) => ("重试", false),
+    };
+    let btn_f = Font::ui(TYPE_LABEL);
+    let bw = (frame.measure(btn_f, btn_label) + 22.0).clamp(72.0, 128.0);
+    let btn_r = Rect::new(
+        u1.x + u1.w - bw - 14.0,
+        u1.y + (u1.h - 24.0) * 0.5,
+        bw,
+        24.0,
+    );
+    draw_action_pill(
+        frame,
+        state,
+        btn_r,
+        btn_label,
+        btn_accent,
+        hits,
+        HitAction::SettingsUpdateAction,
+    );
+
+    frame.rect(
+        Rect::new(
+            card2.x + 14.0,
+            card2.y + FORM_ROW_TALL_H,
+            card2.w - 28.0,
+            1.0,
+        ),
+        t.border,
+    );
+
+    // Row 2: Auto silent update (single-line 40px matching Flint)
+    let u2 = Rect::new(card2.x, card2.y + FORM_ROW_TALL_H, card2.w, FORM_ROW_H);
+    if state.supports_silent_auto {
+        let auto_on = state.config.update_mode == UpdateMode::Auto;
+        let next_mode = if auto_on {
+            UpdateMode::Prompt
+        } else {
+            UpdateMode::Auto
+        };
+        frame.text(
+            label_f,
+            (u2.x + 14.0, text_baseline_in(frame, label_f, u2)),
+            "自动静默更新",
+            t.text,
+            u2,
+        );
+        draw_toggle_switch(
+            frame,
+            Rect::new(u2.x + u2.w - 50.0, u2.y + (u2.h - 20.0) * 0.5, 36.0, 20.0),
+            auto_on,
+            t,
+            hits,
+            HitAction::SettingsUpdateMode(next_mode),
+        );
+    } else {
+        frame.text(
+            label_f,
+            (u2.x + 14.0, text_baseline_in(frame, label_f, u2)),
+            "软件更新方式",
+            t.text,
+            u2,
+        );
+        let managed = "RPM 包管理器托管";
+        let mw = frame.measure(btn_f, managed);
+        frame.text(
+            btn_f,
+            (u2.x + u2.w - 14.0 - mw, text_baseline_in(frame, btn_f, u2)),
+            managed,
+            t.text_secondary,
+            u2,
+        );
+    }
+
+    frame.rect(
+        Rect::new(
+            card2.x + 14.0,
+            card2.y + FORM_ROW_TALL_H + FORM_ROW_H,
+            card2.w - 28.0,
+            1.0,
+        ),
+        t.border,
+    );
+
+    // Row 3: Network proxy summary (single-line 40px matching Flint)
+    let u3 = Rect::new(
+        card2.x,
+        card2.y + FORM_ROW_TALL_H + FORM_ROW_H,
+        card2.w,
+        FORM_ROW_H,
+    );
+    frame.text(
+        label_f,
+        (u3.x + 14.0, text_baseline_in(frame, label_f, u3)),
+        "网络代理",
+        t.text,
+        u3,
+    );
+    let proxy_txt = state.proxy_summary.unwrap_or("直连 · 跟随系统");
+    let proxy_max_w = (u3.w - 110.0).max(80.0);
+    let fitted_proxy = truncate_to_width(frame, btn_f, proxy_txt, proxy_max_w);
+    let proxy_w = frame.measure(btn_f, &fitted_proxy);
+    frame.text(
+        btn_f,
+        (
+            u3.x + u3.w - 14.0 - proxy_w,
+            text_baseline_in(frame, btn_f, u3),
+        ),
+        &fitted_proxy,
+        t.text_secondary,
+        u3,
     );
 }
 
@@ -2101,7 +2108,7 @@ fn draw_settings_themes(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let sec_sub_f = Font::ui(TYPE_LABEL);
     let label_f = Font::ui(TYPE_BODY);
     let effective_dark = state.config.theme.is_dark(state.system_dark);
@@ -2147,13 +2154,13 @@ fn draw_settings_themes(
         hits,
     );
 
-    // 2. Light themes row — primary heading + muted "— 当前生效" suffix
+    // 2. Light themes row — Flint muted section heading + subtle "— 当前生效" suffix
     let light_y = mode_card.y + mode_card.h + gap;
     frame.text(
         sec_f,
         (body.x + 2.0, light_y + 12.0),
         "浅色主题",
-        t.text,
+        t.text_secondary,
         body,
     );
     if !effective_dark {
@@ -2162,7 +2169,7 @@ fn draw_settings_themes(
             sec_sub_f,
             (body.x + 2.0 + lw + 6.0, light_y + 12.0),
             "— 当前生效",
-            t.text_secondary,
+            t.text_tertiary,
             body,
         );
     }
@@ -2188,7 +2195,7 @@ fn draw_settings_themes(
         sec_f,
         (body.x + 2.0, dark_y + 12.0),
         "深色主题",
-        t.text,
+        t.text_secondary,
         body,
     );
     if effective_dark {
@@ -2197,7 +2204,7 @@ fn draw_settings_themes(
             sec_sub_f,
             (body.x + 2.0 + dw + 6.0, dark_y + 12.0),
             "— 当前生效",
-            t.text_secondary,
+            t.text_tertiary,
             body,
         );
     }
@@ -2354,7 +2361,7 @@ fn draw_settings_terminal(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let label_f = Font::ui(TYPE_BODY);
     let sub_f = Font::ui(TYPE_CAPTION);
 
@@ -2363,7 +2370,7 @@ fn draw_settings_terminal(
         sec_f,
         (body.x + 2.0, body.y + 12.0),
         "排版与交互",
-        t.text,
+        t.text_secondary,
         body,
     );
     let row_h = FORM_ROW_H;
@@ -2535,7 +2542,13 @@ fn draw_settings_terminal(
 
     // Section 2: Interactive Monospace Font Selector (embedded JetBrains Mono + installed system mono fonts)
     let y2 = card1.y + card1.h + 14.0;
-    frame.text(sec_f, (body.x + 2.0, y2 + 12.0), "终端字体", t.text, body);
+    frame.text(
+        sec_f,
+        (body.x + 2.0, y2 + 12.0),
+        "终端字体",
+        t.text_secondary,
+        body,
+    );
     let cur_font = if state.config.font_family.is_empty() {
         "JetBrains Mono（内置）"
     } else {
@@ -2664,7 +2677,7 @@ fn draw_settings_terminal(
 
 fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body: Rect) {
     let t = state.theme;
-    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::SEMIBOLD);
+    let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let label_f = Font::ui(TYPE_BODY);
     let key_f = Font::mono(TYPE_LABEL);
 
@@ -2672,7 +2685,7 @@ fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body:
         sec_f,
         (body.x + 2.0, body.y + 12.0),
         "常用快捷键",
-        t.text,
+        t.text_secondary,
         body,
     );
     let rows: &[(&str, &str)] = &[
@@ -2911,7 +2924,6 @@ fn draw_stepper_button(
 enum Icon {
     Sidebar,
     Plus,
-    Laptop,
     Terminal,
     SplitRight,
     SplitDown,
@@ -2959,66 +2971,93 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
     let mut p = Path::new();
     match icon {
         Icon::Sidebar => {
-            add_rect_path(&mut p, cx - 6.5, cy - 5.0, 13.0, 10.0);
-            p.move_to(cx - 2.0, cy - 5.0).line_to(cx - 2.0, cy + 5.0);
+            frame.stroke_rounded(
+                Rect::new(cx - 5.8, cy - 4.6, 11.6, 9.2),
+                1.8,
+                style,
+                color,
+                rect,
+            );
+            p.move_to(cx - 2.0, cy - 4.4).line_to(cx - 2.0, cy + 4.4);
         }
         Icon::Plus => {
-            p.move_to(cx - 4.5, cy).line_to(cx + 4.5, cy);
-            p.move_to(cx, cy - 4.5).line_to(cx, cy + 4.5);
-        }
-        Icon::Laptop => {
-            add_rect_path(&mut p, cx - 5.0, cy - 4.0, 10.0, 6.5);
-            p.move_to(cx - 6.5, cy + 4.0).line_to(cx + 6.5, cy + 4.0);
+            p.move_to(cx - 4.3, cy).line_to(cx + 4.3, cy);
+            p.move_to(cx, cy - 4.3).line_to(cx, cy + 4.3);
         }
         Icon::Terminal => {
-            p.move_to(cx - 4.2, cy - 2.8)
-                .line_to(cx - 1.2, cy)
-                .line_to(cx - 4.2, cy + 2.8);
-            p.move_to(cx + 0.5, cy + 2.8).line_to(cx + 4.2, cy + 2.8);
+            p.move_to(cx - 3.8, cy - 2.6)
+                .line_to(cx - 1.0, cy)
+                .line_to(cx - 3.8, cy + 2.6);
+            p.move_to(cx + 0.6, cy + 2.6).line_to(cx + 3.8, cy + 2.6);
         }
         Icon::SplitRight => {
-            add_rect_path(&mut p, cx - 5.5, cy - 4.5, 11.0, 9.0);
-            p.move_to(cx, cy - 4.5).line_to(cx, cy + 4.5);
+            frame.stroke_rounded(
+                Rect::new(cx - 5.2, cy - 4.3, 10.4, 8.6),
+                1.6,
+                style,
+                color,
+                rect,
+            );
+            p.move_to(cx, cy - 4.1).line_to(cx, cy + 4.1);
         }
         Icon::SplitDown => {
-            add_rect_path(&mut p, cx - 5.5, cy - 4.5, 11.0, 9.0);
-            p.move_to(cx - 5.5, cy).line_to(cx + 5.5, cy);
+            frame.stroke_rounded(
+                Rect::new(cx - 5.2, cy - 4.3, 10.4, 8.6),
+                1.6,
+                style,
+                color,
+                rect,
+            );
+            p.move_to(cx - 5.0, cy).line_to(cx + 5.0, cy);
         }
         Icon::Zoom => {
-            p.move_to(cx - 4.2, cy - 1.2)
-                .line_to(cx - 4.2, cy - 4.2)
-                .line_to(cx - 1.2, cy - 4.2);
-            p.move_to(cx + 4.2, cy + 1.2)
-                .line_to(cx + 4.2, cy + 4.2)
-                .line_to(cx + 1.2, cy + 4.2);
-            p.move_to(cx - 4.0, cy - 4.0).line_to(cx - 0.8, cy - 0.8);
-            p.move_to(cx + 4.0, cy + 4.0).line_to(cx + 0.8, cy + 0.8);
+            p.move_to(cx - 3.9, cy - 1.1)
+                .line_to(cx - 3.9, cy - 3.9)
+                .line_to(cx - 1.1, cy - 3.9);
+            p.move_to(cx + 3.9, cy + 1.1)
+                .line_to(cx + 3.9, cy + 3.9)
+                .line_to(cx + 1.1, cy + 3.9);
+            p.move_to(cx - 3.7, cy - 3.7).line_to(cx - 0.8, cy - 0.8);
+            p.move_to(cx + 3.7, cy + 3.7).line_to(cx + 0.8, cy + 0.8);
         }
         Icon::Close => {
-            p.move_to(cx - 3.6, cy - 3.6).line_to(cx + 3.6, cy + 3.6);
-            p.move_to(cx + 3.6, cy - 3.6).line_to(cx - 3.6, cy + 3.6);
+            p.move_to(cx - 3.7, cy - 3.7).line_to(cx + 3.7, cy + 3.7);
+            p.move_to(cx + 3.7, cy - 3.7).line_to(cx - 3.7, cy + 3.7);
         }
         Icon::WindowMinimize => {
-            p.move_to(cx - 4.5, cy).line_to(cx + 4.5, cy);
+            p.move_to(cx - 4.2, cy).line_to(cx + 4.2, cy);
         }
         Icon::WindowMaximize => {
-            add_rect_path(&mut p, cx - 4.2, cy - 4.2, 8.4, 8.4);
+            // Optically balanced 7.2×7.2 subtle rounded square matching `−` (8.4) and `×` (7.4).
+            frame.stroke_rounded(
+                Rect::new(cx - 3.6, cy - 3.6, 7.2, 7.2),
+                1.1,
+                style,
+                color,
+                rect,
+            );
+            return;
         }
         Icon::WindowRestore => {
-            // Front square + top-right offset back frame.
-            add_rect_path(&mut p, cx - 4.4, cy - 2.4, 6.8, 6.8);
-            p.move_to(cx - 2.4, cy - 2.4)
-                .line_to(cx - 2.4, cy - 4.4)
-                .line_to(cx + 4.4, cy - 4.4)
-                .line_to(cx + 4.4, cy + 2.4)
-                .line_to(cx + 2.4, cy + 2.4);
+            frame.stroke_rounded(
+                Rect::new(cx - 3.7, cy - 2.0, 5.7, 5.7),
+                1.0,
+                style,
+                color,
+                rect,
+            );
+            p.move_to(cx - 1.8, cy - 2.2)
+                .line_to(cx - 1.8, cy - 3.7)
+                .line_to(cx + 3.7, cy - 3.7)
+                .line_to(cx + 3.7, cy + 1.8)
+                .line_to(cx + 2.2, cy + 1.8);
         }
         Icon::Gear => {
-            // Clean 8-tooth Lucide-style cog outline + center ring.
+            // Crisp 8-tooth Lucide/CPUI cog outline + center ring.
             let teeth = 8usize;
             let step = std::f32::consts::TAU / teeth as f32;
-            let r_out = 6.1_f32;
-            let r_in = 4.45_f32;
+            let r_out = 5.7_f32;
+            let r_in = 4.1_f32;
             let mut started = false;
             for i in 0..teeth {
                 let base = i as f32 * step;
@@ -3041,27 +3080,28 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
                 }
             }
             p.close();
-            p.move_to(cx + 2.1, cy);
-            p.arc((cx, cy), 2.1, 0.0, std::f32::consts::TAU);
+            p.move_to(cx + 1.9, cy);
+            p.arc((cx, cy), 1.9, 0.0, std::f32::consts::TAU);
         }
         Icon::Palette => {
-            // Clean painter's palette ring + 4 pigment dots along upper arc.
-            p.arc((cx, cy), 5.3, 0.0, std::f32::consts::TAU);
-            frame.stroke_path(&p, style, color, rect);
-            for (dx, dy) in [(-2.4_f32, 0.6_f32), (-1.4, -2.0), (1.4, -2.0), (2.4, 0.6)] {
-                frame.rounded(
-                    Rect::new(cx + dx - 0.95, cy + dy - 0.95, 1.9, 1.9),
-                    0.95,
-                    color,
-                );
-            }
+            // Crisp 2×2 rounded color swatch grid (unmistakable at 12–16px).
+            let s = 3.8;
+            let g = 1.6;
+            let left = cx - s - g * 0.5;
+            let top = cy - s - g * 0.5;
+            let right = cx + g * 0.5;
+            let bot = cy + g * 0.5;
+            frame.rounded(Rect::new(left, top, s, s), 1.1, color);
+            frame.rounded(Rect::new(right, top, s, s), 1.1, color.alpha(0.65));
+            frame.rounded(Rect::new(left, bot, s, s), 1.1, color.alpha(0.65));
+            frame.rounded(Rect::new(right, bot, s, s), 1.1, color.alpha(0.38));
             return;
         }
         Icon::Command => {
-            add_rect_path(&mut p, cx - 2.2, cy - 2.2, 4.4, 4.4);
-            for (dx, dy) in [(-3.6_f32, -3.6_f32), (3.6, -3.6), (-3.6, 3.6), (3.6, 3.6)] {
-                p.move_to(cx + dx + 1.4, cy + dy);
-                p.arc((cx + dx, cy + dy), 1.4, 0.0, std::f32::consts::TAU);
+            add_rect_path(&mut p, cx - 2.1, cy - 2.1, 4.2, 4.2);
+            for (dx, dy) in [(-3.4_f32, -3.4_f32), (3.4, -3.4), (-3.4, 3.4), (3.4, 3.4)] {
+                p.move_to(cx + dx + 1.35, cy + dy);
+                p.arc((cx + dx, cy + dy), 1.35, 0.0, std::f32::consts::TAU);
             }
         }
     }

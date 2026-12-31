@@ -239,6 +239,7 @@ fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
         settings_page: opts.settings_page,
         system_dark,
         mono_fonts: &demo_fonts,
+        proxy_summary: Some("系统代理 · http://127.0.0.1:7897"),
         font_list_scroll: 0.0,
         context_menu: menu.as_ref(),
         window_focused: true,

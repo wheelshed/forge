@@ -36,10 +36,9 @@ pub enum UserEvent {
     PtyClipboardStore(String),
     UpdaterTick,
     FontsLoaded(Vec<String>),
+    ProxyResolved(Option<String>),
     #[cfg(all(unix, not(target_os = "macos")))]
     SystemTheme(bool),
-    #[cfg(all(unix, not(target_os = "macos")))]
-    XimWake,
 }
 
 impl std::fmt::Debug for UserEvent {
@@ -56,10 +55,9 @@ impl std::fmt::Debug for UserEvent {
             Self::PtyClipboardStore(_) => write!(f, "PtyClipboardStore"),
             Self::UpdaterTick => write!(f, "UpdaterTick"),
             Self::FontsLoaded(v) => f.debug_tuple("FontsLoaded").field(&v.len()).finish(),
+            Self::ProxyResolved(s) => f.debug_tuple("ProxyResolved").field(s).finish(),
             #[cfg(all(unix, not(target_os = "macos")))]
             Self::SystemTheme(d) => f.debug_tuple("SystemTheme").field(d).finish(),
-            #[cfg(all(unix, not(target_os = "macos")))]
-            Self::XimWake => write!(f, "XimWake"),
         }
     }
 }

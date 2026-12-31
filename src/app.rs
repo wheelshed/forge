@@ -92,6 +92,7 @@ struct ForgeApp {
     settings_page: SettingsPage,
     system_dark: bool,
     mono_fonts: Vec<String>,
+    proxy_summary: Option<String>,
     font_list_scroll: f32,
     context_menu: Option<ContextMenu>,
     window_focused: bool,
@@ -102,6 +103,8 @@ struct ForgeApp {
     clipboard: Option<arboard::Clipboard>,
     #[cfg(all(unix, not(target_os = "macos")))]
     xim_active: bool,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    last_ime_pane: Option<PaneId>,
 }
 
 impl ForgeApp {
@@ -134,6 +137,7 @@ impl ForgeApp {
             settings_page: SettingsPage::General,
             system_dark: true,
             mono_fonts: Vec::new(),
+            proxy_summary: None,
             font_list_scroll: 0.0,
             context_menu: None,
             window_focused: true,
@@ -144,6 +148,8 @@ impl ForgeApp {
             clipboard: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             xim_active: false,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            last_ime_pane: None,
         }
     }
 
@@ -250,21 +256,38 @@ impl ForgeApp {
         let Some(window) = &self.window else {
             return;
         };
-        let Some(cursor_rect) = self.hits.active_cursor_rect else {
-            return;
-        };
+        let enabled = !self.settings_open && self.context_menu.is_none();
+        let cursor_rect = self.hits.active_cursor_rect;
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            self.xim_active = crate::x11::xim::sync_spot(window, &self.proxy, cursor_rect);
+            let cur_pane = self.workspace.active_pane_id();
+            let switched = self.last_ime_pane != cur_pane;
+            self.last_ime_pane = cur_pane;
+            self.xim_active = crate::x11::xim::sync(window, enabled, cursor_rect, switched);
             if self.xim_active {
+                self.drain_xim_text();
                 return;
             }
         }
-        window.set_ime_allowed(!self.settings_open);
-        window.set_ime_cursor_area(
-            LogicalPosition::new(cursor_rect.x as f64, cursor_rect.y as f64),
-            LogicalSize::new(cursor_rect.w.max(2.0) as f64, cursor_rect.h.max(16.0) as f64),
-        );
+        window.set_ime_allowed(enabled);
+        if let Some(cursor_rect) = cursor_rect {
+            window.set_ime_cursor_area(
+                LogicalPosition::new(cursor_rect.x as f64, cursor_rect.y as f64),
+                LogicalSize::new(cursor_rect.w.max(2.0) as f64, cursor_rect.h.max(16.0) as f64),
+            );
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn drain_xim_text(&mut self) {
+        let events = self
+            .window
+            .as_ref()
+            .map(|w| crate::x11::xim::take_text(w))
+            .unwrap_or_default();
+        for ime in events {
+            self.handle_ime(ime);
+        }
     }
 
     fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
@@ -337,6 +360,15 @@ impl ForgeApp {
         });
     }
 
+    fn spawn_proxy_probe(&self) {
+        let proxy = self.proxy.clone();
+        let custom = self.config.proxy.clone();
+        std::thread::spawn(move || {
+            let resolved = crate::proxy::resolve(&custom);
+            let _ = proxy.send_event(UserEvent::ProxyResolved(resolved.summary));
+        });
+    }
+
     fn probe_system_theme(&self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -375,6 +407,8 @@ impl ForgeApp {
 
     fn persist_window_state(&mut self) {
         if let Some(w) = &self.window {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            crate::x11::xim::close(w);
             let maximized = w.is_maximized();
             self.config.window_maximized = maximized;
             if !maximized {
@@ -525,6 +559,7 @@ impl ForgeApp {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
                     self.trigger_auto_update_check();
+                    self.spawn_proxy_probe();
                 }
                 self.request_redraw();
             }
@@ -966,6 +1001,7 @@ impl ForgeApp {
             settings_page: self.settings_page,
             system_dark: self.system_dark,
             mono_fonts: &self.mono_fonts,
+            proxy_summary: self.proxy_summary.as_deref(),
             font_list_scroll: self.font_list_scroll,
             context_menu: self.context_menu.as_ref(),
             window_focused: self.window_focused,
@@ -1042,6 +1078,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         self.spawn_new_tab();
         self.trigger_auto_update_check();
         self.spawn_font_scan();
+        self.spawn_proxy_probe();
         self.probe_system_theme();
         self.reset_blink();
         self.request_redraw();
@@ -1134,23 +1171,18 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     self.request_redraw();
                 }
             }
+            UserEvent::ProxyResolved(summary) => {
+                self.proxy_summary = summary;
+                if self.settings_open && self.settings_page == SettingsPage::General {
+                    self.request_redraw();
+                }
+            }
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::SystemTheme(dark) => {
                 if self.system_dark != dark {
                     self.system_dark = dark;
                     self.sync_renderer_bg();
                     self.request_redraw();
-                }
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            UserEvent::XimWake => {
-                for ev in crate::x11::xim::drain_events() {
-                    match ev {
-                        crate::x11::xim::XimEvent::Ime(ime) => self.handle_ime(ime),
-                        crate::x11::xim::XimEvent::Key(ke, mods) => {
-                            self.dispatch_terminal_key(&ke, mods);
-                        }
-                    }
                 }
             }
         }
@@ -1204,7 +1236,8 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 self.window_focused = focused;
                 #[cfg(all(unix, not(target_os = "macos")))]
                 if let Some(w) = &self.window {
-                    crate::x11::xim::set_focus(w, focused);
+                    crate::x11::xim::focus(w, focused);
+                    self.drain_xim_text();
                 }
                 if focused {
                     self.trigger_auto_update_check();
@@ -1219,24 +1252,31 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             WindowEvent::Ime(ime) => {
                 self.handle_ime(ime);
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if !is_synthetic
+                    && self.xim_active
+                    && !self.settings_open
+                    && self.context_menu.is_none()
+                    && let Some(w) = &self.window
+                {
+                    let pressed = event.state == ElementState::Pressed;
+                    let consumed = crate::x11::xim::key(w, pressed);
+                    self.drain_xim_text();
+                    if consumed || !pressed {
+                        return;
+                    }
+                }
+                #[cfg(any(not(unix), target_os = "macos"))]
+                let _ = is_synthetic;
                 if event.state != ElementState::Pressed {
                     return;
                 }
                 if self.try_handle_shortcut(&event, self.modifiers, event_loop) {
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    if self.xim_active
-                        && let Some(w) = &self.window
-                    {
-                        crate::x11::xim::discard_key(w);
-                    }
-                    return;
-                }
-                #[cfg(all(unix, not(target_os = "macos")))]
-                if self.xim_active
-                    && let Some(w) = &self.window
-                    && crate::x11::xim::forward_key(w, &event, self.modifiers)
-                {
                     return;
                 }
                 self.dispatch_terminal_key(&event, self.modifiers);
@@ -1746,21 +1786,34 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut wake_at: Option<Instant> = None;
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if crate::x11::xim::active() {
+            if crate::x11::xim::poll() {
+                self.drain_xim_text();
+            }
+            wake_at = Some(now + crate::x11::xim::POLL);
+        }
+
         if self.config.cursor_blink
             && self.window_focused
             && let Some(deadline) = self.next_blink
         {
-            let now = Instant::now();
             if now >= deadline {
                 self.cursor_visible = !self.cursor_visible;
                 self.next_blink = Some(now + BLINK_INTERVAL);
                 self.request_redraw();
             }
             if let Some(next) = self.next_blink {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
-                return;
+                wake_at = Some(wake_at.map_or(next, |w| w.min(next)));
             }
         }
-        event_loop.set_control_flow(ControlFlow::Wait);
+
+        match wake_at {
+            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
     }
 }
