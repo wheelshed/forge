@@ -27,5 +27,6 @@ Every code architecture decision and UI element must trace directly to real refe
 
 ## Verification Rules
 
+- **版本规则（对齐 Flint）**：仅发布 `0.x.0` 版本（如 `v0.6.0` → `v0.7.0`），不发 `0.x.y` 小补丁版本。
 - Always inspect rendered UI visually via `--dump-screenshot <path> [--theme dark|light]` (2× Retina offscreen PNG) before evaluating styling changes.
 - Keep `cargo clippy --all-targets -- -D warnings` and `cargo test` clean.

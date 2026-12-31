@@ -235,18 +235,18 @@ fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
 
     let demo_update = match opts.update_demo {
         Some("available") => UpdateState::Available(ReleaseInfo {
-            version: "0.6.1".to_string(),
+            version: "0.8.0".to_string(),
             tarball_url: None,
             sha256_url: None,
             rpm_url: None,
             rpm_sha256_url: None,
         }),
         Some("downloading") => UpdateState::Downloading {
-            version: "0.6.1".to_string(),
+            version: "0.8.0".to_string(),
             progress: Some(64),
             stage: DownloadStage::Downloading,
         },
-        Some("ready") => UpdateState::ReadyToRestart("0.6.1".to_string()),
+        Some("ready") => UpdateState::ReadyToRestart("0.8.0".to_string()),
         Some("error") => UpdateState::Error("下载失败".to_string()),
         _ => UpdateState::UpToDate,
     };
