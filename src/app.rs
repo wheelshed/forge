@@ -574,6 +574,11 @@ impl ForgeApp {
             self.context_menu = None;
         }
 
+        if event.logical_key == Key::Character(",".into()) && (ctrl || cmd) && !alt {
+            self.handle_action(HitAction::ToggleSettings, event_loop);
+            return true;
+        }
+
         if self.settings_open {
             if event.logical_key == Key::Named(NamedKey::Escape) {
                 self.settings_open = false;
@@ -645,11 +650,6 @@ impl ForgeApp {
 
         if let Key::Character(raw) = &event.logical_key {
             let ch = raw.to_ascii_lowercase();
-            // Settings: Ctrl+, or Cmd+,
-            if ch == "," && ((ctrl && !alt) || mac_shortcut) {
-                self.handle_action(HitAction::ToggleSettings, event_loop);
-                return true;
-            }
             // Font zoom: Ctrl+=/Ctrl+-/Ctrl+0 or Cmd+=/Cmd+-/Cmd+0
             if (ctrl && !alt && !shift) || mac_shortcut {
                 match ch.as_str() {
@@ -802,6 +802,7 @@ impl ForgeApp {
         };
         let state = RenderState {
             workspace: &self.workspace,
+            tabs: self.hits.tabs,
             config: &self.config,
             theme,
             update_state: &self.updater.state,
@@ -1127,6 +1128,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     match state {
                         ElementState::Pressed => {
                             if !self.settings_open
+                                && self.context_menu.is_none()
                                 && let Some(div) = self.hits.hit_divider(x, y)
                             {
                                 self.dragging_divider = Some(div);
@@ -1222,6 +1224,27 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     }
                     return;
                 }
+                let Some((x, y)) = self.hover_pos else {
+                    return;
+                };
+                if self.context_menu.is_some() {
+                    return;
+                }
+                if crate::render::rect_contains(self.hits.tabs.area, x, y) {
+                    let (dx, dy) = match delta {
+                        MouseScrollDelta::LineDelta(dx, dy) => (dx, dy),
+                        MouseScrollDelta::PixelDelta(pos) => {
+                            let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                            let delta = pos.to_logical::<f32>(scale);
+                            (delta.x / 32.0, delta.y / 32.0)
+                        }
+                    };
+                    let steps = if dy.abs() >= dx.abs() { dy } else { dx };
+                    if self.hits.tabs.scroll(-steps) {
+                        self.request_redraw();
+                    }
+                    return;
+                }
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (y * 3.0).round() as i32,
                     MouseScrollDelta::PixelDelta(pos) => {
@@ -1231,11 +1254,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 if lines == 0 {
                     return;
                 }
-                let target_id = self
-                    .hover_pos
-                    .and_then(|(x, y)| self.hits.pane_grid_at(x, y).map(|(id, _)| id))
-                    .or_else(|| self.workspace.active_pane_id());
-                if let Some(id) = target_id
+                if let Some((id, _)) = self.hits.pane_grid_at(x, y)
                     && let Some(pane) = self.workspace.panes.get(&id)
                 {
                     pane.scroll_lines(lines);

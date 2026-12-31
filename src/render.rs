@@ -191,6 +191,7 @@ pub enum HitAction {
 #[derive(Debug, Default)]
 pub struct HitMap {
     pub items: Vec<(Rect, HitAction)>,
+    pub tabs: TabScroll,
     pub tab_rows: Vec<(usize, Rect)>,
     pub panes: Vec<(PaneId, Rect, Rect)>, // (id, card_rect, grid_rect)
     pub dividers: Vec<DividerHit>,
@@ -200,6 +201,52 @@ pub struct HitMap {
     pub active_cursor_rect: Option<Rect>,
     pub cell_w: f32,
     pub line_h: f32,
+}
+
+/// Paged tab strip state shared between sidebar and collapsed topbar.
+/// Only an active-tab or geometry change auto-reveals the active tab after manual scrolling.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TabScroll {
+    first: f32,
+    active: usize,
+    capacity: usize,
+    count: usize,
+    pub area: Rect,
+}
+
+impl TabScroll {
+    fn visible(
+        &mut self,
+        area: Rect,
+        capacity: usize,
+        count: usize,
+        active: usize,
+    ) -> std::ops::Range<usize> {
+        let capacity = capacity.max(1);
+        if self.active != active
+            || self.capacity != capacity
+            || self.count != count
+            || self.area != area
+        {
+            self.first = self
+                .first
+                .clamp((active + 1).saturating_sub(capacity) as f32, active as f32);
+        }
+        self.area = area;
+        self.capacity = capacity;
+        self.active = active;
+        self.count = count;
+        self.scroll(0.0);
+        let start = self.first.round() as usize;
+        start..(start + capacity).min(count)
+    }
+
+    pub fn scroll(&mut self, delta: f32) -> bool {
+        let old = self.first.round();
+        self.first =
+            (self.first + delta).clamp(0.0, self.count.saturating_sub(self.capacity) as f32);
+        old != self.first.round()
+    }
 }
 
 impl HitMap {
@@ -240,6 +287,7 @@ pub fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
 
 pub struct RenderState<'a> {
     pub workspace: &'a Workspace,
+    pub tabs: TabScroll,
     pub config: &'a Config,
     pub theme: &'a Theme,
     pub update_state: &'a UpdateState,
@@ -276,7 +324,10 @@ pub fn compute_cell_metrics(
 pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
     let bounds = frame.bounds();
     let t = state.theme;
-    let mut hits = HitMap::default();
+    let mut hits = HitMap {
+        tabs: state.tabs,
+        ..HitMap::default()
+    };
 
     let (cell_w, line_h, baseline_off) =
         compute_cell_metrics(frame, state.config.font_size, state.config.line_height_pct);
@@ -408,7 +459,6 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         rect,
     );
 
-    // Single-line `30px` full-capsule tab list (`ROW_STEP = 32`, `rounded-full` = `15px`).
     let footer_h = 40.0;
     let list_top = session_y + 28.0;
     let list_clip = Rect::new(
@@ -417,11 +467,19 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         rect.w,
         (rect.h - list_top - footer_h).max(0.0),
     );
+    let capacity = ((list_clip.h + 2.0) / 32.0) as usize;
+    let range = hits.tabs.visible(
+        list_clip,
+        capacity,
+        state.workspace.tabs.len(),
+        state.workspace.active_tab,
+    );
     let ui_13 = Font::ui(TYPE_BODY);
 
     frame.within(list_clip, |frame| {
-        let mut y = list_top;
-        for (idx, tab) in state.workspace.tabs.iter().enumerate() {
+        for (slot, idx) in range.enumerate() {
+            let tab = &state.workspace.tabs[idx];
+            let y = list_top + slot as f32 * 32.0;
             let row = Rect::new(rect.x + 8.0, y, rect.w - 16.0, 30.0);
             let active = idx == state.workspace.active_tab;
             let hovered = is_hovered(state.hover_pos, row);
@@ -432,7 +490,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
                 frame.rounded(row, 6.0, t.hover);
             }
 
-            // Signature Rex `20×20` dark rounded badge with green `>_`.
+            // Signature `20×20` dark rounded badge with emerald `>_`.
             let badge = Rect::new(row.x + 5.0, row.y + 5.0, 20.0, 20.0);
             draw_terminal_badge(frame, badge, t);
 
@@ -493,8 +551,6 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
                     HitAction::CloseTab(idx),
                 );
             }
-
-            y += 32.0;
         }
     });
 
@@ -567,32 +623,33 @@ fn draw_collapsed_topbar(
         HitAction::ToggleSidebar,
     );
 
-    let mut x = 44.0;
-    let right_reserved = 104.0;
+    let strip_w = (rect.w - 44.0 - 104.0).max(0.0);
+    let strip_rect = Rect::new(44.0, 0.0, strip_w, rect.h);
+    let capacity = ((strip_w + 4.0) / 136.0) as usize;
+    let range = hits.tabs.visible(
+        strip_rect,
+        capacity,
+        state.workspace.tabs.len(),
+        state.workspace.active_tab,
+    );
     let ui_13 = Font::ui(TYPE_BODY);
+    let step = ((strip_w + 4.0) / range.len().max(1) as f32)
+        .floor()
+        .min(184.0);
     let hovered_idx = state.hover_pos.and_then(|(hx, hy)| {
-        let mut cx = 44.0;
-        for (i, tab) in state.workspace.tabs.iter().enumerate() {
-            let (title, cwd) = state.workspace.tab_header(tab);
-            let label = format!("{title} {cwd}");
-            let pw = (frame.measure(ui_13, &label) + 46.0).clamp(110.0, 220.0);
-            let r = Rect::new(cx, 6.0, pw, 30.0);
+        for (slot, idx) in range.clone().enumerate() {
+            let r = Rect::new(44.0 + slot as f32 * step, 6.0, (step - 4.0).max(60.0), 30.0);
             if rect_contains(r, hx, hy) {
-                return Some(i);
+                return Some(idx);
             }
-            cx += pw + 4.0;
         }
         None
     });
 
-    for (idx, tab) in state.workspace.tabs.iter().enumerate() {
+    for (slot, idx) in range.clone().enumerate() {
+        let tab = &state.workspace.tabs[idx];
         let (title, cwd) = state.workspace.tab_header(tab);
-        let label = format!("{title} {cwd}");
-        let pill_w = (frame.measure(ui_13, &label) + 46.0).clamp(110.0, 220.0);
-        if x + pill_w > rect.w - right_reserved {
-            break;
-        }
-        let pill = Rect::new(x, 6.0, pill_w, 30.0);
+        let pill = Rect::new(44.0 + slot as f32 * step, 6.0, (step - 4.0).max(60.0), 30.0);
         let active = idx == state.workspace.active_tab;
         let hovered = hovered_idx == Some(idx);
 
@@ -638,7 +695,7 @@ fn draw_collapsed_topbar(
         }
 
         // Hairline divider between two plain tabs (`Toolbar.tsx:148`).
-        let next_plain = idx + 1 < state.workspace.tabs.len()
+        let next_plain = idx + 1 < range.end
             && state.workspace.active_tab != idx + 1
             && hovered_idx != Some(idx + 1);
         if !active && !hovered && next_plain {
@@ -655,7 +712,6 @@ fn draw_collapsed_topbar(
 
         hits.tab_rows.push((idx, pill));
         hits.items.push((pill, HitAction::SelectTab(idx)));
-        x += pill_w + 4.0;
     }
 
     let new_btn = Rect::new(rect.w - 94.0, 8.0, 26.0, 26.0);
@@ -1412,8 +1468,8 @@ fn draw_settings_modal(
     frame.rounded(modal, 10.0, detail_bg);
     hits.items.push((modal, HitAction::SettingsNoop));
 
-    // Left navigation rail (`176px`, clipped cleanly to left rounded corners).
-    let nav_w = 176.0;
+    // Left navigation rail (up to `176px`, shrinks smoothly on narrow windows).
+    let nav_w = (mw - 440.0).clamp(112.0, 176.0);
     let nav_rect = Rect::new(modal.x, modal.y, nav_w, modal.h);
     frame.rect_clipped(nav_rect, [10.0, 0.0, 0.0, 10.0], nav_bg, modal);
     frame.rect(Rect::new(modal.x + nav_w, modal.y, 1.0, modal.h), t.border);
@@ -1799,7 +1855,16 @@ fn draw_settings_themes(
     let effective_dark = state.config.theme.is_dark(state.system_dark);
 
     // 1. Appearance 3-way mode card (System / Light / Dark)
-    let mode_card = Rect::new(body.x, body.y, body.w, FORM_ROW_H + 4.0);
+    let mode_card = Rect::new(
+        body.x,
+        body.y,
+        body.w,
+        if body.h < 320.0 { 36.0 } else { FORM_ROW_H + 4.0 },
+    );
+    let gap = if body.h < 372.0 { 8.0 } else { 16.0 };
+    let card_h = ((body.h - mode_card.h) * 0.5 - gap - 20.0)
+        .floor()
+        .clamp(84.0, 128.0);
     draw_settings_card(frame, mode_card, t);
     frame.text(
         label_f,
@@ -1830,8 +1895,8 @@ fn draw_settings_themes(
         hits,
     );
 
-    // 2. Light themes row (4 Rex themes) — primary heading + muted "— 当前生效" suffix matching Rex
-    let light_y = mode_card.y + mode_card.h + 16.0;
+    // 2. Light themes row — primary heading + muted "— 当前生效" suffix
+    let light_y = mode_card.y + mode_card.h + gap;
     frame.text(
         sec_f,
         (body.x + 2.0, light_y + 12.0),
@@ -1849,7 +1914,7 @@ fn draw_settings_themes(
             body,
         );
     }
-    let light_card = Rect::new(body.x, light_y + 20.0, body.w, 128.0);
+    let light_card = Rect::new(body.x, light_y + 20.0, body.w, card_h);
     draw_settings_card(frame, light_card, t);
     let mut light_list: Vec<&'static Theme> = LIGHT_THEMES.to_vec();
     if state.config.light_theme == ALPINE_MILK.id {
@@ -1866,7 +1931,7 @@ fn draw_settings_themes(
     );
 
     // 3. Dark themes row
-    let dark_y = light_card.y + light_card.h + 16.0;
+    let dark_y = light_card.y + light_card.h + gap;
     frame.text(
         sec_f,
         (body.x + 2.0, dark_y + 12.0),
@@ -1884,7 +1949,7 @@ fn draw_settings_themes(
             body,
         );
     }
-    let dark_card = Rect::new(body.x, dark_y + 20.0, body.w, 128.0);
+    let dark_card = Rect::new(body.x, dark_y + 20.0, body.w, card_h);
     draw_settings_card(frame, dark_card, t);
     let mut dark_list: Vec<&'static Theme> = DARK_THEMES.to_vec();
     if state.config.dark_theme == BASALT_SHORE.id {
@@ -1911,11 +1976,11 @@ fn draw_theme_row(
     is_dark_row: bool,
 ) {
     let count = themes.len() as f32;
-    let pad_x = 16.0;
-    let gap = 14.0;
+    let pad_x = if card.w < 400.0 { 8.0 } else { 16.0 };
+    let gap = if card.w < 400.0 { 8.0 } else { 14.0 };
     let tile_w = ((card.w - pad_x * 2.0 - gap * (count - 1.0)) / count).floor();
-    let tile_h = 68.0;
-    let y = card.y + 18.0;
+    let tile_h = (card.h - 36.0).clamp(46.0, 68.0);
+    let y = card.y + ((card.h - tile_h - 24.0) * 0.5).floor().max(8.0);
     for (i, &preview) in themes.iter().enumerate() {
         let x = card.x + pad_x + i as f32 * (tile_w + gap);
         let rect = Rect::new(x, y, tile_w, tile_h);

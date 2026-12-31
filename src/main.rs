@@ -186,6 +186,7 @@ fn dump_screenshot(
 
     let state = RenderState {
         workspace: &ws,
+        tabs: Default::default(),
         config: &config,
         theme,
         update_state: &UpdateState::UpToDate,
