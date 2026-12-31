@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::fonts::build_font_set;
 use crate::render::{ContextMenu, ContextMenuKind, RenderState, SettingsPage, draw_window};
 use crate::theme::ThemeMode;
-use crate::updater::{CURRENT_VERSION, UpdateState};
+use crate::updater::{CURRENT_VERSION, DownloadStage, ReleaseInfo, UpdateState};
 use crate::workspace::Workspace;
 
 fn main() {
@@ -68,6 +68,7 @@ fn main() {
                 let mut single_pane = false;
                 let mut scrolled = false;
                 let mut hover_pos: Option<(f32, f32)> = None;
+                let mut update_demo: Option<String> = None;
                 let mut j = i + 2;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -114,6 +115,12 @@ fn main() {
                                 j += 1;
                             }
                         }
+                        "--update-state" => {
+                            if let Some(v) = args.get(j + 1) {
+                                update_demo = Some(v.clone());
+                                j += 1;
+                            }
+                        }
                         _ => {}
                     }
                     j += 1;
@@ -129,6 +136,7 @@ fn main() {
                     single_pane,
                     scrolled,
                     hover_pos,
+                    update_demo: update_demo.as_deref(),
                 }) {
                     eprintln!("[forge] 截屏失败: {err}");
                     std::process::exit(1);
@@ -171,6 +179,7 @@ struct ScreenshotOpts<'a> {
     single_pane: bool,
     scrolled: bool,
     hover_pos: Option<(f32, f32)>,
+    update_demo: Option<&'a str>,
 }
 
 fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
@@ -224,12 +233,30 @@ fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
     let mut renderer = Renderer::offscreen_with(w, h, scale, theme.sidebar, &fonts)
         .map_err(|e| format!("初始化离屏渲染器失败: {e}"))?;
 
+    let demo_update = match opts.update_demo {
+        Some("available") => UpdateState::Available(ReleaseInfo {
+            version: "0.6.1".to_string(),
+            tarball_url: None,
+            sha256_url: None,
+            rpm_url: None,
+            rpm_sha256_url: None,
+        }),
+        Some("downloading") => UpdateState::Downloading {
+            version: "0.6.1".to_string(),
+            progress: Some(64),
+            stage: DownloadStage::Downloading,
+        },
+        Some("ready") => UpdateState::ReadyToRestart("0.6.1".to_string()),
+        Some("error") => UpdateState::Error("下载失败".to_string()),
+        _ => UpdateState::UpToDate,
+    };
+
     let state = RenderState {
         workspace: &ws,
         tabs: Default::default(),
         config: &config,
         theme,
-        update_state: &UpdateState::UpToDate,
+        update_state: &demo_update,
         supports_silent_auto: true,
         hover_pos: opts.hover_pos,
         cursor_visible: true,

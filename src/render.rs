@@ -19,7 +19,7 @@ use crate::pty::PtyPane;
 use crate::theme::{
     ALPINE_MILK, BASALT_SHORE, DARK_THEMES, LIGHT_THEMES, Theme, ThemeMode, rgb, rgba,
 };
-use crate::updater::{CURRENT_VERSION, UpdateState};
+use crate::updater::{CURRENT_VERSION, DownloadStage, UpdateState};
 use crate::workspace::Workspace;
 
 /// `huacnlee/nex` `tokens.ts`: `paneInset = 8`, `radius.pane = 8`, `paneHeader = 32`.
@@ -674,8 +674,9 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         }
     });
 
-    // Bottom icon-only gear button aligned vertically with top-left `Sidebar` toggle (`x = 8`,
-    // `26×26`), flush with the bottom of the terminal card (`OUTER_GAP = 8px`).
+    // Bottom row mirrors top row symmetry: gear icon pinned far-left (`x = 8`), interactive
+    // update button pinned far-right (`right = rect.w - 8`, flush with top-right `+` button)
+    // ONLY when an update is available, downloading, ready to restart, or failed.
     let gear_btn = Rect::new(
         rect.x + 8.0,
         rect.y + rect.h - OUTER_GAP - 26.0,
@@ -692,36 +693,168 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         HitAction::ToggleSettings,
     );
 
-    // Subtle update pill beside the gear button ONLY when actionable.
-    let update_badge = match state.update_state {
-        UpdateState::Available(_) => Some(("有更新", t.accent)),
-        UpdateState::ReadyToRestart(_) => Some(("重启更新", t.success)),
-        UpdateState::Downloading(_) => Some(("下载中", t.accent)),
-        _ => None,
-    };
-    if let Some((label, color)) = update_badge {
-        let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
-        let bw = (frame.measure(f, label) + 14.0).min((rect.w - 48.0).max(40.0));
-        let badge_r = Rect::new(
-            gear_btn.x + gear_btn.w + 6.0,
-            gear_btn.y + 3.0,
-            bw,
-            20.0,
+    let max_update_w = (rect.w - 48.0).max(0.0);
+    if max_update_w >= 54.0 {
+        draw_update_button(
+            frame,
+            state,
+            rect.x + rect.w - 8.0,
+            gear_btn.y,
+            max_update_w,
+            hits,
         );
-        frame.rounded(badge_r, 10.0, t.accent_dim);
-        let w = frame.measure(f, label);
-        frame.text(
-            f,
-            (
-                badge_r.x + (badge_r.w - w) * 0.5,
-                text_baseline_in(frame, f, badge_r),
-            ),
-            label,
-            color,
-            badge_r,
-        );
-        hits.items.push((badge_r, HitAction::ToggleSettings));
     }
+}
+
+/// Interactive right-aligned update button (`h = 26`, `r = 6`) shared by sidebar bottom-right
+/// and collapsed topbar: shows nothing when idle/up-to-date; click to download with live
+/// inline progress fill, then click again to restart into the new version.
+fn draw_update_button(
+    frame: &mut Frame<'_>,
+    state: &RenderState<'_>,
+    right_edge: f32,
+    y: f32,
+    max_w: f32,
+    hits: &mut HitMap,
+) -> f32 {
+    let t = state.theme;
+    let f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
+    let h = 26.0;
+
+    enum Mode {
+        Available(String),
+        Progress { label: String, pct: Option<u8> },
+        Restart(String),
+        Retry,
+    }
+
+    let mode = match state.update_state {
+        UpdateState::Available(info) => Mode::Available(format!("更新 v{}", info.version)),
+        UpdateState::Downloading {
+            progress, stage, ..
+        } => {
+            let label = match stage {
+                DownloadStage::Downloading => match progress {
+                    Some(pct) => format!("更新 {pct}%"),
+                    None => "下载中…".to_string(),
+                },
+                DownloadStage::Verifying => "校验中…".to_string(),
+                DownloadStage::Installing => "安装中…".to_string(),
+            };
+            Mode::Progress {
+                label,
+                pct: *progress,
+            }
+        }
+        UpdateState::ReadyToRestart(_) => Mode::Restart("重启更新".to_string()),
+        UpdateState::Error(_) => Mode::Retry,
+        UpdateState::Idle | UpdateState::Checking | UpdateState::UpToDate => return 0.0,
+    };
+
+    let (raw_label, has_icon) = match &mode {
+        Mode::Available(s) | Mode::Restart(s) => (s.as_str(), true),
+        Mode::Progress { label, .. } => (label.as_str(), false),
+        Mode::Retry => ("重试更新", false),
+    };
+    let icon_pad = if has_icon { 15.0 } else { 0.0 };
+    let text_avail = (max_w - 16.0 - icon_pad).max(24.0);
+    let label = truncate_to_width(frame, f, raw_label, text_avail);
+    let tw = frame.measure(f, &label);
+    let bw = (tw + 16.0 + icon_pad).clamp(62.0_f32.min(max_w), max_w);
+    let btn = Rect::new(right_edge - bw, y, bw, h);
+    let hovered = is_hovered(state.hover_pos, btn);
+
+    match mode {
+        Mode::Available(_) => {
+            let bg = if hovered {
+                t.accent.alpha(if t.is_dark { 0.28 } else { 0.18 })
+            } else {
+                t.accent_dim
+            };
+            frame.rounded(btn, 6.0, bg);
+            stroke_rounded_clean(frame, btn, 6.0, 1.0, t.accent.alpha(0.35));
+            let content_w = icon_pad + tw;
+            let start_x = btn.x + (btn.w - content_w) * 0.5;
+            draw_icon(
+                frame,
+                Icon::Download,
+                Rect::new(start_x - 2.0, btn.y + 5.0, 16.0, 16.0),
+                t.accent,
+            );
+            frame.text(
+                f,
+                (start_x + icon_pad, text_baseline_in(frame, f, btn)),
+                &label,
+                t.accent,
+                btn,
+            );
+            hits.items.push((btn, HitAction::SettingsUpdateAction));
+        }
+        Mode::Progress { pct, .. } => {
+            frame.rounded(btn, 6.0, control_track(t));
+            let frac = f32::from(pct.unwrap_or(18)).clamp(6.0, 100.0) / 100.0;
+            let fill_w = (btn.w * frac).max(6.0);
+            let fill_col = t.accent_solid.alpha(if t.is_dark { 0.36 } else { 0.22 });
+            frame.rect_clipped(
+                Rect::new(btn.x, btn.y, fill_w, btn.h),
+                [6.0, 0.0, 0.0, 6.0],
+                fill_col,
+                btn,
+            );
+            stroke_rounded_clean(frame, btn, 6.0, 1.0, t.accent.alpha(0.45));
+            frame.text(
+                f,
+                (btn.x + (btn.w - tw) * 0.5, text_baseline_in(frame, f, btn)),
+                &label,
+                t.accent,
+                btn,
+            );
+        }
+        Mode::Restart(_) => {
+            let bg = if hovered {
+                t.success.mix(rgb(255, 255, 255), 0.1)
+            } else {
+                t.success
+            };
+            let fg = if t.is_dark {
+                t.bg
+            } else {
+                rgb(255, 255, 255)
+            };
+            frame.rounded(btn, 6.0, bg);
+            let content_w = icon_pad + tw;
+            let start_x = btn.x + (btn.w - content_w) * 0.5;
+            draw_icon(
+                frame,
+                Icon::Refresh,
+                Rect::new(start_x - 2.0, btn.y + 5.0, 16.0, 16.0),
+                fg,
+            );
+            frame.text(
+                f,
+                (start_x + icon_pad, text_baseline_in(frame, f, btn)),
+                &label,
+                fg,
+                btn,
+            );
+            hits.items.push((btn, HitAction::SettingsUpdateAction));
+        }
+        Mode::Retry => {
+            let bg = t.danger.alpha(if hovered { 0.20 } else { 0.12 });
+            frame.rounded(btn, 6.0, bg);
+            stroke_rounded_clean(frame, btn, 6.0, 1.0, t.danger.alpha(0.40));
+            frame.text(
+                f,
+                (btn.x + (btn.w - tw) * 0.5, text_baseline_in(frame, f, btn)),
+                &label,
+                t.danger,
+                btn,
+            );
+            hits.items.push((btn, HitAction::SettingsUpdateAction));
+        }
+    }
+
+    bw
 }
 
 /// Collapsed horizontal tab toolbar integrated into the frameless titlebar:
@@ -745,7 +878,15 @@ fn draw_collapsed_topbar(
         HitAction::ToggleSidebar,
     );
 
-    let right_reserved = 186.0;
+    let win_left = draw_window_controls(frame, state, rect, 8.0, hits);
+    frame.rect(
+        Rect::new(win_left - 8.0, rect.y + (rect.h - 14.0) * 0.5, 1.0, 14.0),
+        t.border,
+    );
+    let settings_btn = Rect::new(win_left - 41.0, btn_y, 26.0, 26.0);
+    let new_btn = Rect::new(win_left - 71.0, btn_y, 26.0, 26.0);
+    let update_w = draw_update_button(frame, state, new_btn.x - 6.0, btn_y, 118.0, hits);
+    let right_reserved = (rect.w - new_btn.x) + if update_w > 0.0 { update_w + 14.0 } else { 8.0 };
     let strip_x = 40.0;
     let strip_w = (rect.w - strip_x - right_reserved).max(0.0);
     let strip_rect = Rect::new(strip_x, 0.0, strip_w, rect.h);
@@ -876,13 +1017,6 @@ fn draw_collapsed_topbar(
         }
     }
 
-    let win_left = draw_window_controls(frame, state, rect, 8.0, hits);
-    frame.rect(
-        Rect::new(win_left - 8.0, rect.y + (rect.h - 14.0) * 0.5, 1.0, 14.0),
-        t.border,
-    );
-    let settings_btn = Rect::new(win_left - 41.0, btn_y, 26.0, 26.0);
-    let new_btn = Rect::new(win_left - 71.0, btn_y, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -901,19 +1035,6 @@ fn draw_collapsed_topbar(
         hits,
         HitAction::ToggleSettings,
     );
-    // Subtle 5px update dot on top-right of collapsed gear button (aligned with Winc `bar_buttons.rs`).
-    let update_dot = match state.update_state {
-        UpdateState::Available(_) | UpdateState::Downloading(_) => Some(t.accent),
-        UpdateState::ReadyToRestart(_) => Some(t.success),
-        _ => None,
-    };
-    if let Some(dot_col) = update_dot {
-        frame.rounded(
-            Rect::new(settings_btn.x + settings_btn.w - 7.0, settings_btn.y + 2.0, 5.0, 5.0),
-            2.5,
-            dot_col,
-        );
-    }
 }
 
 /// Winc / CPUI borderless tinted-blue selected tab row (`r = 6`, matching Flint & Winc).
@@ -2072,7 +2193,18 @@ fn draw_settings_general(
         UpdateState::Checking => "正在检查更新…".to_string(),
         UpdateState::UpToDate => "当前已是最新版本".to_string(),
         UpdateState::Available(info) => format!("发现新版本 v{}", info.version),
-        UpdateState::Downloading(v) => format!("正在下载 v{v}…"),
+        UpdateState::Downloading {
+            version,
+            progress,
+            stage,
+        } => match stage {
+            DownloadStage::Downloading => match progress {
+                Some(pct) => format!("正在下载 v{version}（{pct}%）…"),
+                None => format!("正在下载 v{version}…"),
+            },
+            DownloadStage::Verifying => format!("正在校验 v{version} SHA-256…"),
+            DownloadStage::Installing => format!("正在安装 v{version}…"),
+        },
         UpdateState::ReadyToRestart(v) => format!("v{v} 已就绪，点击重启生效"),
         UpdateState::Error(err) => err.clone(),
     };
@@ -2084,15 +2216,24 @@ fn draw_settings_general(
     frame.text(sub_f, (u1.x + 14.0, u1.y + 39.0), &status_sub, status_col, u1);
 
     let (btn_label, btn_accent) = match state.update_state {
-        UpdateState::Idle | UpdateState::UpToDate => ("检查更新", false),
-        UpdateState::Checking => ("检查中…", false),
-        UpdateState::Available(_) => ("立即更新", true),
-        UpdateState::Downloading(_) => ("下载中…", false),
-        UpdateState::ReadyToRestart(_) => ("重启生效", true),
-        UpdateState::Error(_) => ("重试", false),
+        UpdateState::Idle | UpdateState::UpToDate => ("检查更新".to_string(), false),
+        UpdateState::Checking => ("检查中…".to_string(), false),
+        UpdateState::Available(_) => ("立即更新".to_string(), true),
+        UpdateState::Downloading {
+            progress, stage, ..
+        } => match stage {
+            DownloadStage::Downloading => match progress {
+                Some(pct) => (format!("下载 {pct}%"), false),
+                None => ("下载中…".to_string(), false),
+            },
+            DownloadStage::Verifying => ("校验中…".to_string(), false),
+            DownloadStage::Installing => ("安装中…".to_string(), false),
+        },
+        UpdateState::ReadyToRestart(_) => ("重启生效".to_string(), true),
+        UpdateState::Error(_) => ("重试".to_string(), false),
     };
     let btn_f = Font::ui(TYPE_LABEL);
-    let bw = (frame.measure(btn_f, btn_label) + 22.0).clamp(72.0, 128.0);
+    let bw = (frame.measure(btn_f, &btn_label) + 22.0).clamp(72.0, 128.0);
     let btn_r = Rect::new(
         u1.x + u1.w - bw - 14.0,
         u1.y + (u1.h - 24.0) * 0.5,
@@ -2103,7 +2244,7 @@ fn draw_settings_general(
         frame,
         state,
         btn_r,
-        btn_label,
+        &btn_label,
         btn_accent,
         hits,
         HitAction::SettingsUpdateAction,
@@ -3038,6 +3179,8 @@ enum Icon {
     Gear,
     Palette,
     Command,
+    Download,
+    Refresh,
 }
 
 fn draw_icon_button(
@@ -3206,6 +3349,22 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
                 p.move_to(cx + dx + 1.35, cy + dy);
                 p.arc((cx + dx, cy + dy), 1.35, 0.0, std::f32::consts::TAU);
             }
+        }
+        Icon::Download => {
+            // Crisp downward arrow into subtle tray baseline.
+            p.move_to(cx, cy - 4.2).line_to(cx, cy + 2.2);
+            p.move_to(cx - 2.7, cy - 0.5)
+                .line_to(cx, cy + 2.2)
+                .line_to(cx + 2.7, cy - 0.5);
+            p.move_to(cx - 3.8, cy + 4.3).line_to(cx + 3.8, cy + 4.3);
+        }
+        Icon::Refresh => {
+            // Clean 270° circular arrow for "Restart to update".
+            let r = 4.1_f32;
+            p.arc((cx, cy), r, -0.45, std::f32::consts::TAU - 1.35);
+            p.move_to(cx + 1.3, cy - 4.5)
+                .line_to(cx + 3.8, cy - 2.1)
+                .line_to(cx + 1.1, cy - 1.3);
         }
     }
     frame.stroke_path(&p, style, color, rect);

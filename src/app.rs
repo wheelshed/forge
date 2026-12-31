@@ -805,12 +805,27 @@ impl ForgeApp {
             HitAction::SettingsUpdateAction => {
                 let state = self.updater.state.clone();
                 match state {
-                    UpdateState::Idle | UpdateState::UpToDate | UpdateState::Error(_) => {
+                    UpdateState::Idle | UpdateState::UpToDate => {
                         let proxy = self.proxy.clone();
                         self.updater
                             .start_check(self.config.proxy.clone(), move || {
                                 let _ = proxy.send_event(UserEvent::UpdaterTick);
                             });
+                        self.request_redraw();
+                    }
+                    UpdateState::Error(_) => {
+                        let proxy = self.proxy.clone();
+                        if let Some(info) = self.updater.retry_available() {
+                            self.updater
+                                .start_download(info, self.config.proxy.clone(), move || {
+                                    let _ = proxy.send_event(UserEvent::UpdaterTick);
+                                });
+                        } else {
+                            self.updater
+                                .start_check(self.config.proxy.clone(), move || {
+                                    let _ = proxy.send_event(UserEvent::UpdaterTick);
+                                });
+                        }
                         self.request_redraw();
                     }
                     UpdateState::Available(info) => {
@@ -826,7 +841,7 @@ impl ForgeApp {
                         crate::updater::request_relaunch();
                         event_loop.exit();
                     }
-                    UpdateState::Checking | UpdateState::Downloading(_) => {}
+                    UpdateState::Checking | UpdateState::Downloading { .. } => {}
                 }
             }
         }

@@ -6,6 +6,7 @@
 //! - Relaunches via a detached `process_group(0)` waiter after the window loop exits cleanly.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,19 +36,34 @@ pub struct ReleaseInfo {
     pub rpm_sha256_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStage {
+    Downloading,
+    Verifying,
+    Installing,
+}
+
 #[derive(Debug, Clone)]
 pub enum UpdateState {
     Idle,
     Checking,
     UpToDate,
     Available(ReleaseInfo),
-    Downloading(String),
+    Downloading {
+        version: String,
+        progress: Option<u8>,
+        stage: DownloadStage,
+    },
     ReadyToRestart(String),
     Error(String),
 }
 
 pub enum UpdateMsg {
     Checked(Result<Option<ReleaseInfo>, String>),
+    Progress {
+        progress: Option<u8>,
+        stage: DownloadStage,
+    },
     Installed(Result<String, String>),
 }
 
@@ -57,6 +73,7 @@ pub struct Updater {
     pub kind: InstallKind,
     pub state: UpdateState,
     last_checked: Option<SystemTime>,
+    last_available: Option<ReleaseInfo>,
 }
 
 impl Updater {
@@ -68,7 +85,12 @@ impl Updater {
             kind,
             state: UpdateState::Idle,
             last_checked: None,
+            last_available: None,
         }
+    }
+
+    pub fn retry_available(&self) -> Option<ReleaseInfo> {
+        self.last_available.clone()
     }
 
     pub fn supports_silent_auto(&self) -> bool {
@@ -80,7 +102,7 @@ impl Updater {
             self.state,
             UpdateState::Checking
                 | UpdateState::Available(_)
-                | UpdateState::Downloading(_)
+                | UpdateState::Downloading { .. }
                 | UpdateState::ReadyToRestart(_)
         ) {
             return;
@@ -99,7 +121,9 @@ impl Updater {
     pub fn start_check(&mut self, custom_proxy: String, wake: impl Fn() + Send + 'static) {
         if matches!(
             self.state,
-            UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_)
+            UpdateState::Checking
+                | UpdateState::Downloading { .. }
+                | UpdateState::ReadyToRestart(_)
         ) {
             return;
         }
@@ -122,19 +146,30 @@ impl Updater {
     ) {
         if matches!(
             self.state,
-            UpdateState::Downloading(_) | UpdateState::ReadyToRestart(_)
+            UpdateState::Downloading { .. } | UpdateState::ReadyToRestart(_)
         ) {
             return;
         }
+        self.last_available = Some(info.clone());
         let version = info.version.clone();
         let kind = self.kind;
-        self.state = UpdateState::Downloading(version);
+        self.state = UpdateState::Downloading {
+            version,
+            progress: Some(0),
+            stage: DownloadStage::Downloading,
+        };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let proxy_cfg = proxy::resolve(&custom_proxy);
+            let report = |progress: Option<u8>, stage: DownloadStage| {
+                let _ = tx.send(UpdateMsg::Progress { progress, stage });
+                wake();
+            };
             let res = match kind {
-                InstallKind::UserWritable => download_and_replace_tarball(&info, &proxy_cfg),
-                InstallKind::SystemPackage => download_and_install_rpm(&info, &proxy_cfg),
+                InstallKind::UserWritable => {
+                    download_and_replace_tarball(&info, &proxy_cfg, &report)
+                }
+                InstallKind::SystemPackage => download_and_install_rpm(&info, &proxy_cfg, &report),
             };
             let _ = tx.send(UpdateMsg::Installed(res));
             wake();
@@ -152,6 +187,7 @@ impl Updater {
             changed = true;
             match msg {
                 UpdateMsg::Checked(Ok(Some(info))) => {
+                    self.last_available = Some(info.clone());
                     if auto_download && self.supports_silent_auto() {
                         let wake = make_wake();
                         self.start_download(info, custom_proxy.to_string(), wake);
@@ -160,10 +196,22 @@ impl Updater {
                     }
                 }
                 UpdateMsg::Checked(Ok(None)) => {
+                    self.last_available = None;
                     self.state = UpdateState::UpToDate;
                 }
                 UpdateMsg::Checked(Err(err)) => {
                     self.state = UpdateState::Error(err);
+                }
+                UpdateMsg::Progress { progress, stage } => {
+                    if let UpdateState::Downloading {
+                        progress: cur_pct,
+                        stage: cur_stage,
+                        ..
+                    } = &mut self.state
+                    {
+                        *cur_pct = progress;
+                        *cur_stage = stage;
+                    }
                 }
                 UpdateMsg::Installed(Ok(ver)) => {
                     self.state = UpdateState::ReadyToRestart(ver);
@@ -256,9 +304,81 @@ fn download_file(url: &str, dest: &Path, proxy_cfg: &ProxyConfig) -> Result<(), 
     Ok(())
 }
 
+fn download_file_with_progress(
+    url: &str,
+    dest: &Path,
+    proxy_cfg: &ProxyConfig,
+    on_progress: &dyn Fn(Option<u8>, DownloadStage),
+) -> Result<(), String> {
+    let mut child = curl_cmd(proxy_cfg)
+        .args([
+            "-fSL",
+            "--progress-bar",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "180",
+            "-H",
+            "User-Agent: forge-updater",
+            "-o",
+        ])
+        .arg(dest)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "缺少 curl".to_string())?;
+
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut buf = [0u8; 256];
+        let mut line = Vec::with_capacity(128);
+        let mut last_pct: Option<u8> = None;
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    if !line.is_empty() {
+                        let text = String::from_utf8_lossy(&line);
+                        if let Some(pct) = parse_curl_progress(&text)
+                            && last_pct != Some(pct)
+                        {
+                            last_pct = Some(pct);
+                            on_progress(Some(pct), DownloadStage::Downloading);
+                        }
+                        line.clear();
+                    }
+                } else if line.len() < 256 {
+                    line.push(b);
+                }
+            }
+        }
+    }
+
+    let status = child.wait().map_err(|_| "下载异常".to_string())?;
+    if !status.success() {
+        return Err("下载失败".to_string());
+    }
+    Ok(())
+}
+
+fn parse_curl_progress(line: &str) -> Option<u8> {
+    let token = line
+        .split_whitespace()
+        .rev()
+        .find(|tok| tok.ends_with('%'))?;
+    let num = token.trim_end_matches('%').parse::<f32>().ok()?;
+    if !num.is_finite() {
+        return None;
+    }
+    Some(num.clamp(0.0, 100.0).round() as u8)
+}
+
 fn download_and_replace_tarball(
     info: &ReleaseInfo,
     proxy_cfg: &ProxyConfig,
+    on_progress: &dyn Fn(Option<u8>, DownloadStage),
 ) -> Result<String, String> {
     let url = info
         .tarball_url
@@ -270,8 +390,11 @@ fn download_and_replace_tarball(
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
 
     let tarball_path = tmp_dir.join(ASSET_TARBALL);
-    download_file(url, &tarball_path, proxy_cfg)?;
+    download_file_with_progress(url, &tarball_path, proxy_cfg, on_progress).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    })?;
 
+    on_progress(Some(100), DownloadStage::Verifying);
     let sha_url = info
         .sha256_url
         .as_deref()
@@ -284,6 +407,7 @@ fn download_and_replace_tarball(
         let _ = fs::remove_dir_all(&tmp_dir);
     })?;
 
+    on_progress(Some(100), DownloadStage::Installing);
     let extract_status = Command::new("tar")
         .args(["-xzf"])
         .arg(&tarball_path)
@@ -322,6 +446,7 @@ fn download_and_replace_tarball(
 fn download_and_install_rpm(
     info: &ReleaseInfo,
     proxy_cfg: &ProxyConfig,
+    on_progress: &dyn Fn(Option<u8>, DownloadStage),
 ) -> Result<String, String> {
     let url = info
         .rpm_url
@@ -332,10 +457,11 @@ fn download_and_install_rpm(
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
 
     let rpm_path = tmp_dir.join(ASSET_RPM);
-    download_file(url, &rpm_path, proxy_cfg).inspect_err(|_| {
+    download_file_with_progress(url, &rpm_path, proxy_cfg, on_progress).inspect_err(|_| {
         let _ = fs::remove_dir_all(&tmp_dir);
     })?;
 
+    on_progress(Some(100), DownloadStage::Verifying);
     let sha_url = info
         .rpm_sha256_url
         .as_deref()
@@ -347,6 +473,8 @@ fn download_and_install_rpm(
     verify_sha256(&tmp_dir, &sha_path).inspect_err(|_| {
         let _ = fs::remove_dir_all(&tmp_dir);
     })?;
+
+    on_progress(Some(100), DownloadStage::Installing);
 
     let status = Command::new("pkexec")
         .args(["rpm", "-Uvh", "--force"])
@@ -453,4 +581,24 @@ fn spawn_relaunch_waiter() -> std::io::Result<()> {
     let program = current_program()?;
     Command::new(program).spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_curl_progress_bar_percentages() {
+        assert_eq!(parse_curl_progress("########   42.3%"), Some(42));
+        assert_eq!(parse_curl_progress("##################### 100.0%"), Some(100));
+        assert_eq!(parse_curl_progress("  0.4%"), Some(0));
+        assert_eq!(parse_curl_progress("curl: (22) 404"), None);
+    }
+
+    #[test]
+    fn compares_semver_cleanly() {
+        assert!(is_newer("0.6.1", "0.6.0"));
+        assert!(!is_newer("0.6.0", "0.6.0"));
+        assert!(!is_newer("0.5.9", "0.6.0"));
+    }
 }
