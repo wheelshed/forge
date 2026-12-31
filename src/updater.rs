@@ -50,11 +50,12 @@ pub enum UpdateState {
     UpToDate,
     Available(ReleaseInfo),
     Downloading {
+        #[allow(dead_code)]
         version: String,
         progress: Option<u8>,
         stage: DownloadStage,
     },
-    ReadyToRestart(String),
+    ReadyToRestart(#[allow(dead_code)] String),
     Error(String),
 }
 
@@ -341,11 +342,12 @@ fn download_file_with_progress(
                 if b == b'\r' || b == b'\n' {
                     if !line.is_empty() {
                         let text = String::from_utf8_lossy(&line);
-                        if let Some(pct) = parse_curl_progress(&text)
-                            && last_pct != Some(pct)
-                        {
-                            last_pct = Some(pct);
-                            on_progress(Some(pct), DownloadStage::Downloading);
+                        if let Some(pct) = parse_curl_progress(&text) {
+                            let written = fs::metadata(dest).map_or(0, |m| m.len());
+                            if (pct < 100 || written > 0) && last_pct != Some(pct) {
+                                last_pct = Some(pct);
+                                on_progress(Some(pct), DownloadStage::Downloading);
+                            }
                         }
                         line.clear();
                     }
@@ -375,6 +377,21 @@ fn parse_curl_progress(line: &str) -> Option<u8> {
     Some(num.clamp(0.0, 100.0).round() as u8)
 }
 
+fn create_private_update_dir(prefix: &str) -> Result<PathBuf, String> {
+    let base_tmp = dirs::cache_dir()
+        .map(|d| d.join("forge"))
+        .unwrap_or_else(std::env::temp_dir);
+    let tmp_dir = base_tmp.join(format!("{prefix}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(tmp_dir)
+}
+
 fn download_and_replace_tarball(
     info: &ReleaseInfo,
     proxy_cfg: &ProxyConfig,
@@ -385,9 +402,7 @@ fn download_and_replace_tarball(
         .as_deref()
         .ok_or_else(|| "Release 缺少 tarball".to_string())?;
 
-    let tmp_dir = std::env::temp_dir().join(format!("forge-update-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp_dir);
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
+    let tmp_dir = create_private_update_dir("update")?;
 
     let tarball_path = tmp_dir.join(ASSET_TARBALL);
     download_file_with_progress(url, &tarball_path, proxy_cfg, on_progress).inspect_err(|_| {
@@ -423,9 +438,7 @@ fn download_and_replace_tarball(
 
     let extracted = tmp_dir.join("forge");
     let current_exe = current_program().map_err(|e| format!("获取路径失败: {e}"))?;
-    let parent = current_exe
-        .parent()
-        .ok_or_else(|| "无效路径".to_string())?;
+    let parent = current_exe.parent().ok_or_else(|| "无效路径".to_string())?;
     let staged = parent.join(".forge.new");
 
     fs::copy(&extracted, &staged).map_err(|e| format!("写入新版本失败: {e}"))?;
@@ -452,9 +465,7 @@ fn download_and_install_rpm(
         .rpm_url
         .as_deref()
         .ok_or_else(|| "Release 缺少 RPM".to_string())?;
-    let tmp_dir = std::env::temp_dir().join(format!("forge-rpm-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp_dir);
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("临时目录失败: {e}"))?;
+    let tmp_dir = create_private_update_dir("rpm")?;
 
     let rpm_path = tmp_dir.join(ASSET_RPM);
     download_file_with_progress(url, &rpm_path, proxy_cfg, on_progress).inspect_err(|_| {
@@ -590,7 +601,10 @@ mod tests {
     #[test]
     fn parses_curl_progress_bar_percentages() {
         assert_eq!(parse_curl_progress("########   42.3%"), Some(42));
-        assert_eq!(parse_curl_progress("##################### 100.0%"), Some(100));
+        assert_eq!(
+            parse_curl_progress("##################### 100.0%"),
+            Some(100)
+        );
         assert_eq!(parse_curl_progress("  0.4%"), Some(0));
         assert_eq!(parse_curl_progress("curl: (22) 404"), None);
     }

@@ -35,9 +35,9 @@ const TYPE_LABEL: f32 = 12.0; // section headings, buttons, segmented controls, 
 const TYPE_BODY: f32 = 13.0; // form row labels, sidebar tabs, nav items, pane titles, menu items
 const TYPE_TITLE: f32 = 15.0; // settings page heading, theme preview `Aa`
 
-/// Unified Settings form rhythm (`huacnlee/nex` `tokens.ts`: `formRow = 40`, two-line = `52`).
-const FORM_ROW_H: f32 = 40.0;
-const FORM_ROW_TALL_H: f32 = 52.0;
+/// Unified Settings form rhythm aligned with Winc (`SETTINGS_CONTROL_H = 28`) & Flint (`card_row = 44`).
+const FORM_ROW_H: f32 = 44.0;
+const SETTINGS_CTRL_H: f32 = 28.0;
 
 /// Optical vertical baseline inside `rect`, directly adapted from `Winc`
 /// (`crates/winc-app/src/view.rs`: `optical_center` + `ui_baseline`) and `CPUI`
@@ -323,8 +323,7 @@ impl HitMap {
     }
 
     pub fn hit_sidebar_resize(&self, x: f32, y: f32) -> bool {
-        self.sidebar_resize
-            .is_some_and(|r| rect_contains(r, x, y))
+        self.sidebar_resize.is_some_and(|r| rect_contains(r, x, y))
     }
 }
 
@@ -401,7 +400,12 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
         hits.sidebar_resize = Some(resize_r);
         if state.dragging_sidebar || is_hovered(state.hover_pos, resize_r) {
             frame.rect(
-                Rect::new(sidebar_w - 0.5, OUTER_GAP, 1.0, (bounds.h - OUTER_GAP * 2.0).max(0.0)),
+                Rect::new(
+                    sidebar_w - 0.5,
+                    OUTER_GAP,
+                    1.0,
+                    (bounds.h - OUTER_GAP * 2.0).max(0.0),
+                ),
                 t.border_strong,
             );
         }
@@ -695,12 +699,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
     // Bottom row mirrors top row symmetry: gear icon pinned far-left (`x = 8`), interactive
     // update button pinned far-right (`right = rect.w - 8`, flush with top-right `+` button)
     // ONLY when an update is available, downloading, ready to restart, or failed.
-    let gear_btn = Rect::new(
-        rect.x + 8.0,
-        rect.y + rect.h - OUTER_GAP - 26.0,
-        26.0,
-        26.0,
-    );
+    let gear_btn = Rect::new(rect.x + 8.0, rect.y + rect.h - OUTER_GAP - 26.0, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -753,7 +752,7 @@ fn draw_update_button(
         } => {
             let label = match stage {
                 DownloadStage::Downloading => match progress {
-                    Some(pct) => format!("更新 {pct}%"),
+                    Some(pct) => format!("下载 {pct}%"),
                     None => "下载中…".to_string(),
                 },
                 DownloadStage::Verifying => "校验中…".to_string(),
@@ -830,15 +829,11 @@ fn draw_update_button(
         }
         Mode::Restart(_) => {
             let bg = if hovered {
-                t.success.mix(rgb(255, 255, 255), 0.1)
+                t.accent_solid.mix(rgb(255, 255, 255), 0.12)
             } else {
-                t.success
+                t.accent_solid
             };
-            let fg = if t.is_dark {
-                t.bg
-            } else {
-                rgb(255, 255, 255)
-            };
+            let fg = t.accent_on_solid;
             frame.rounded(btn, 6.0, bg);
             let content_w = icon_pad + tw;
             let start_x = btn.x + (btn.w - content_w) * 0.5;
@@ -971,7 +966,12 @@ fn draw_collapsed_topbar(
         } else {
             pill.x + pill.w - 8.0
         };
-        let text_clip = Rect::new(text_left, pill.y, (text_right - text_left).max(10.0), pill.h);
+        let text_clip = Rect::new(
+            text_left,
+            pill.y,
+            (text_right - text_left).max(10.0),
+            pill.h,
+        );
         let f = if active {
             ui_13.weight(FontWeight::MEDIUM)
         } else {
@@ -1162,7 +1162,8 @@ fn draw_pane_card(
     // Register card body BEFORE header drag & buttons so buttons win hit-testing.
     hits.items.push((card, HitAction::PaneBody(pane.id)));
     if is_titlebar {
-        hits.items.push((header, HitAction::TitlebarDrag(Some(pane.id))));
+        hits.items
+            .push((header, HitAction::TitlebarDrag(Some(pane.id))));
     }
 
     // Aligned with `nex/src/workspace/Panes.tsx`: when the sidebar is open off macOS,
@@ -1404,10 +1405,8 @@ fn draw_terminal_grid(
     } else {
         t.text_tertiary
     };
-    let solid_block_cursor = is_active
-        && cursor_in_view
-        && state.cursor_visible
-        && cursor.shape == CursorShape::Block;
+    let solid_block_cursor =
+        is_active && cursor_in_view && state.cursor_visible && cursor.shape == CursorShape::Block;
 
     let mut ascii_buf = String::with_capacity(128);
     let mut run_start_col: usize = 0;
@@ -1620,7 +1619,12 @@ fn draw_terminal_grid(
                         }
                         CursorShape::HollowBlock => {
                             frame.stroke_rounded(
-                                Rect::new(cx + 0.5, cy + 1.0, (cell_w - 1.0).max(4.0), (line_h - 2.0).max(4.0)),
+                                Rect::new(
+                                    cx + 0.5,
+                                    cy + 1.0,
+                                    (cell_w - 1.0).max(4.0),
+                                    (line_h - 2.0).max(4.0),
+                                ),
                                 2.0,
                                 StrokeStyle::new(1.0),
                                 cursor_col_color,
@@ -2073,8 +2077,6 @@ fn draw_settings_general(
     let t = state.theme;
     let sec_f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
     let label_f = Font::ui(TYPE_BODY);
-    let label_strong = Font::ui(TYPE_BODY).weight(FontWeight::SEMIBOLD);
-    let sub_f = Font::ui(TYPE_CAPTION);
 
     // Section 1: Window & Layout (4 uniform 40px rows, matching Flint's top card rhythm)
     frame.text(
@@ -2142,7 +2144,12 @@ fn draw_settings_general(
         t.text,
         r3,
     );
-    let pad_seg = Rect::new(r3.x + r3.w - 170.0, r3.y + (r3.h - 24.0) * 0.5, 156.0, 24.0);
+    let pad_seg = Rect::new(
+        r3.x + r3.w - 178.0,
+        r3.y + (r3.h - SETTINGS_CTRL_H) * 0.5,
+        164.0,
+        SETTINGS_CTRL_H,
+    );
     draw_segmented_three(
         frame,
         state,
@@ -2204,100 +2211,104 @@ fn draw_settings_general(
         t.text_secondary,
         body,
     );
-    let card2 = Rect::new(body.x, y2 + 22.0, body.w, FORM_ROW_TALL_H + FORM_ROW_H * 2.0);
+    let card2 = Rect::new(body.x, y2 + 22.0, body.w, FORM_ROW_H * 3.0);
     draw_settings_card(frame, card2, t);
 
-    // Row 1: Version + status + Flint-style small button
-    let u1 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_TALL_H);
-    let u1_top = Rect::new(u1.x, u1.y + 7.0, u1.w, 19.0);
-    let u1_bot = Rect::new(u1.x, u1.y + 27.0, u1.w, 17.0);
+    // Row 1: Single-line version + button-integrated update status & live progress (aligned with Flint)
+    let u1 = Rect::new(card2.x, card2.y, card2.w, FORM_ROW_H);
+    let ver_label = "当前版本";
     frame.text(
-        label_strong,
-        (u1.x + 14.0, text_baseline_in(frame, label_strong, u1_top)),
-        &format!("Forge v{CURRENT_VERSION}"),
+        label_f,
+        (u1.x + 14.0, text_baseline_in(frame, label_f, u1)),
+        ver_label,
         t.text,
         u1,
     );
-    let status_sub = match state.update_state {
-        UpdateState::Idle => "自动检查 GitHub Releases 更新".to_string(),
-        UpdateState::Checking => "正在检查更新…".to_string(),
-        UpdateState::UpToDate => "当前已是最新版本".to_string(),
-        UpdateState::Available(info) => format!("发现新版本 v{}", info.version),
-        UpdateState::Downloading {
-            version,
-            progress,
-            stage,
-        } => match stage {
-            DownloadStage::Downloading => match progress {
-                Some(pct) => format!("正在下载 v{version}（{pct}%）…"),
-                None => format!("正在下载 v{version}…"),
-            },
-            DownloadStage::Verifying => format!("正在校验 v{version} SHA-256…"),
-            DownloadStage::Installing => format!("正在安装 v{version}…"),
-        },
-        UpdateState::ReadyToRestart(v) => format!("v{v} 已就绪，点击重启生效"),
-        UpdateState::Error(err) => err.clone(),
-    };
-    let status_col = if matches!(state.update_state, UpdateState::Error(_)) {
-        t.danger
-    } else {
-        t.text_secondary
-    };
+    let ver_label_w = frame.measure(label_f, ver_label);
+    let btn_f = Font::ui(TYPE_LABEL);
     frame.text(
-        sub_f,
-        (u1.x + 14.0, text_baseline_in(frame, sub_f, u1_bot)),
-        &status_sub,
-        status_col,
+        btn_f,
+        (
+            u1.x + 14.0 + ver_label_w + 8.0,
+            text_baseline_in(frame, btn_f, u1),
+        ),
+        &format!("v{CURRENT_VERSION}"),
+        t.text_secondary,
         u1,
     );
 
-    let (btn_label, btn_accent) = match state.update_state {
-        UpdateState::Idle | UpdateState::UpToDate => ("检查更新".to_string(), false),
-        UpdateState::Checking => ("检查中…".to_string(), false),
-        UpdateState::Available(_) => ("立即更新".to_string(), true),
+    match state.update_state {
         UpdateState::Downloading {
-            progress, stage, ..
-        } => match stage {
-            DownloadStage::Downloading => match progress {
-                Some(pct) => (format!("下载 {pct}%"), false),
-                None => ("下载中…".to_string(), false),
-            },
-            DownloadStage::Verifying => ("校验中…".to_string(), false),
-            DownloadStage::Installing => ("安装中…".to_string(), false),
-        },
-        UpdateState::ReadyToRestart(_) => ("重启生效".to_string(), true),
-        UpdateState::Error(_) => ("重试".to_string(), false),
-    };
-    let btn_f = Font::ui(TYPE_LABEL);
-    let bw = (frame.measure(btn_f, &btn_label) + 22.0).clamp(72.0, 128.0);
-    let btn_r = Rect::new(
-        u1.x + u1.w - bw - 14.0,
-        u1.y + (u1.h - 24.0) * 0.5,
-        bw,
-        24.0,
-    );
-    draw_action_pill(
-        frame,
-        state,
-        btn_r,
-        &btn_label,
-        btn_accent,
-        hits,
-        HitAction::SettingsUpdateAction,
-    );
+            progress: Some(pct),
+            stage: DownloadStage::Downloading,
+            ..
+        } => {
+            let label = format!("下载 {pct}%");
+            let bw = 96.0;
+            let btn_r = Rect::new(
+                u1.x + u1.w - bw - 14.0,
+                u1.y + (u1.h - SETTINGS_CTRL_H) * 0.5,
+                bw,
+                SETTINGS_CTRL_H,
+            );
+            draw_progress_pill(frame, btn_r, &label, *pct, t);
+        }
+        _ => {
+            let (btn_label, btn_accent, btn_muted) = match state.update_state {
+                UpdateState::Idle => ("检查更新".to_string(), false, false),
+                UpdateState::UpToDate => ("已是最新".to_string(), false, true),
+                UpdateState::Checking => ("检查中…".to_string(), false, true),
+                UpdateState::Available(info) => (format!("更新 v{}", info.version), true, false),
+                UpdateState::Downloading { stage, .. } => {
+                    let lbl = match stage {
+                        DownloadStage::Downloading => "下载中…",
+                        DownloadStage::Verifying => "校验中…",
+                        DownloadStage::Installing => "安装中…",
+                    };
+                    (lbl.to_string(), false, true)
+                }
+                UpdateState::ReadyToRestart(_) => ("重启更新".to_string(), true, false),
+                UpdateState::Error(_) => ("重试".to_string(), false, false),
+            };
+            let bw = (frame.measure(btn_f, &btn_label) + 28.0).clamp(76.0, 140.0);
+            let btn_r = Rect::new(
+                u1.x + u1.w - bw - 14.0,
+                u1.y + (u1.h - SETTINGS_CTRL_H) * 0.5,
+                bw,
+                SETTINGS_CTRL_H,
+            );
+            if let UpdateState::Error(err) = state.update_state {
+                let err_max = (btn_r.x - (u1.x + 14.0 + ver_label_w + 76.0)).max(60.0);
+                let fitted_err = truncate_to_width(frame, btn_f, err, err_max);
+                let ew = frame.measure(btn_f, &fitted_err);
+                frame.text(
+                    btn_f,
+                    (btn_r.x - ew - 10.0, text_baseline_in(frame, btn_f, u1)),
+                    &fitted_err,
+                    t.danger,
+                    u1,
+                );
+            }
+            draw_action_pill(
+                frame,
+                state,
+                btn_r,
+                &btn_label,
+                btn_accent,
+                btn_muted,
+                hits,
+                HitAction::SettingsUpdateAction,
+            );
+        }
+    }
 
     frame.rect(
-        Rect::new(
-            card2.x + 14.0,
-            card2.y + FORM_ROW_TALL_H,
-            card2.w - 28.0,
-            1.0,
-        ),
+        Rect::new(card2.x + 14.0, card2.y + FORM_ROW_H, card2.w - 28.0, 1.0),
         t.border,
     );
 
-    // Row 2: Auto silent update (single-line 40px matching Flint)
-    let u2 = Rect::new(card2.x, card2.y + FORM_ROW_TALL_H, card2.w, FORM_ROW_H);
+    // Row 2: Auto silent update (uniform 44px matching Flint)
+    let u2 = Rect::new(card2.x, card2.y + FORM_ROW_H, card2.w, FORM_ROW_H);
     if state.supports_silent_auto {
         let auto_on = state.config.update_mode == UpdateMode::Auto;
         let next_mode = if auto_on {
@@ -2342,20 +2353,15 @@ fn draw_settings_general(
     frame.rect(
         Rect::new(
             card2.x + 14.0,
-            card2.y + FORM_ROW_TALL_H + FORM_ROW_H,
+            card2.y + FORM_ROW_H * 2.0,
             card2.w - 28.0,
             1.0,
         ),
         t.border,
     );
 
-    // Row 3: Network proxy summary (single-line 40px matching Flint)
-    let u3 = Rect::new(
-        card2.x,
-        card2.y + FORM_ROW_TALL_H + FORM_ROW_H,
-        card2.w,
-        FORM_ROW_H,
-    );
+    // Row 3: Network proxy summary (uniform 44px matching Flint)
+    let u3 = Rect::new(card2.x, card2.y + FORM_ROW_H * 2.0, card2.w, FORM_ROW_H);
     frame.text(
         label_f,
         (u3.x + 14.0, text_baseline_in(frame, label_f, u3)),
@@ -2398,7 +2404,11 @@ fn draw_settings_themes(
         body.x,
         body.y,
         body.w,
-        if body.h < 320.0 { 36.0 } else { FORM_ROW_H + 4.0 },
+        if body.h < 320.0 {
+            36.0
+        } else {
+            FORM_ROW_H + 4.0
+        },
     );
     let gap = if body.h < 372.0 { 8.0 } else { 16.0 };
     let card_h = ((body.h - mode_card.h) * 0.5 - gap - 20.0)
@@ -2416,10 +2426,10 @@ fn draw_settings_themes(
         mode_card,
     );
     let seg_r = Rect::new(
-        mode_card.x + mode_card.w - 178.0,
-        mode_card.y + (mode_card.h - 24.0) * 0.5,
-        164.0,
-        24.0,
+        mode_card.x + mode_card.w - 190.0,
+        mode_card.y + (mode_card.h - SETTINGS_CTRL_H) * 0.5,
+        176.0,
+        SETTINGS_CTRL_H,
     );
     draw_segmented_triple(
         frame,
@@ -2666,8 +2676,18 @@ fn draw_settings_terminal(
         t.text,
         r1,
     );
-    let minus_r = Rect::new(r1.x + r1.w - 114.0, r1.y + (r1.h - 24.0) * 0.5, 24.0, 24.0);
-    let plus_r = Rect::new(r1.x + r1.w - 38.0, r1.y + (r1.h - 24.0) * 0.5, 24.0, 24.0);
+    let minus_r = Rect::new(
+        r1.x + r1.w - 118.0,
+        r1.y + (r1.h - SETTINGS_CTRL_H) * 0.5,
+        SETTINGS_CTRL_H,
+        SETTINGS_CTRL_H,
+    );
+    let plus_r = Rect::new(
+        r1.x + r1.w - 42.0,
+        r1.y + (r1.h - SETTINGS_CTRL_H) * 0.5,
+        SETTINGS_CTRL_H,
+        SETTINGS_CTRL_H,
+    );
     draw_stepper_button(
         frame,
         state,
@@ -2709,8 +2729,18 @@ fn draw_settings_terminal(
         t.text,
         r2,
     );
-    let lh_minus = Rect::new(r2.x + r2.w - 114.0, r2.y + (r2.h - 24.0) * 0.5, 24.0, 24.0);
-    let lh_plus = Rect::new(r2.x + r2.w - 38.0, r2.y + (r2.h - 24.0) * 0.5, 24.0, 24.0);
+    let lh_minus = Rect::new(
+        r2.x + r2.w - 118.0,
+        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
+        SETTINGS_CTRL_H,
+        SETTINGS_CTRL_H,
+    );
+    let lh_plus = Rect::new(
+        r2.x + r2.w - 42.0,
+        r2.y + (r2.h - SETTINGS_CTRL_H) * 0.5,
+        SETTINGS_CTRL_H,
+        SETTINGS_CTRL_H,
+    );
     draw_stepper_button(
         frame,
         state,
@@ -2751,7 +2781,12 @@ fn draw_settings_terminal(
         t.text,
         r3,
     );
-    let cur_seg = Rect::new(r3.x + r3.w - 178.0, r3.y + (r3.h - 24.0) * 0.5, 164.0, 24.0);
+    let cur_seg = Rect::new(
+        r3.x + r3.w - 190.0,
+        r3.y + (r3.h - SETTINGS_CTRL_H) * 0.5,
+        176.0,
+        SETTINGS_CTRL_H,
+    );
     draw_segmented_three(
         frame,
         state,
@@ -3073,7 +3108,7 @@ fn draw_segmented_triple(
     );
 }
 
-/// CPUI native segmented control (`r = 6` track, `r = 4` sliding card, proportional widths matching Winc/Flint).
+/// CPUI / Winc segmented control (`h = 28`, `r = 6` track, `3px` inset, `10px` side padding per item).
 fn draw_segmented_three(
     frame: &mut Frame<'_>,
     state: &RenderState<'_>,
@@ -3085,20 +3120,21 @@ fn draw_segmented_three(
     frame.rounded(rect, 6.0, control_track(t));
     let label_f = Font::ui(TYPE_LABEL);
     let raw_w: [f32; 3] = [
-        frame.measure(label_f, options[0].0) + 16.0,
-        frame.measure(label_f, options[1].0) + 16.0,
-        frame.measure(label_f, options[2].0) + 16.0,
+        frame.measure(label_f, options[0].0) + 20.0,
+        frame.measure(label_f, options[1].0) + 20.0,
+        frame.measure(label_f, options[2].0) + 20.0,
     ];
     let sum_w = (raw_w[0] + raw_w[1] + raw_w[2]).max(1.0);
-    let inner_w = rect.w - 4.0;
-    let mut x = rect.x + 2.0;
+    let inset = 3.0;
+    let inner_w = rect.w - inset * 2.0;
+    let mut x = rect.x + inset;
     for (i, (label, active, action)) in options.into_iter().enumerate() {
         let seg_w = if i == 2 {
-            (rect.x + rect.w - 2.0) - x
+            (rect.x + rect.w - inset) - x
         } else {
             (inner_w * (raw_w[i] / sum_w)).round()
         };
-        let r = Rect::new(x, rect.y + 2.0, seg_w, rect.h - 4.0);
+        let r = Rect::new(x, rect.y + inset, seg_w, rect.h - inset * 2.0);
         if active {
             frame.rounded(r, 4.0, control_surface(t));
             if !t.is_dark {
@@ -3125,13 +3161,15 @@ fn draw_segmented_three(
     }
 }
 
-/// CPUI native small outline / primary button (`h = 24`, `r = 6`, matching Flint `ui.button().small()`).
+/// Winc / Flint aligned outline / primary button (`h = 28`, `r = 6`, `14px` horizontal padding).
+#[allow(clippy::too_many_arguments)]
 fn draw_action_pill(
     frame: &mut Frame<'_>,
     state: &RenderState<'_>,
     rect: Rect,
     label: &str,
     accent: bool,
+    muted_text: bool,
     hits: &mut HitMap,
     action: HitAction,
 ) {
@@ -3145,7 +3183,13 @@ fn draw_action_pill(
     } else {
         control_surface(t)
     };
-    let fg = if accent { t.accent_on_solid } else { t.text };
+    let fg = if accent {
+        t.accent_on_solid
+    } else if muted_text {
+        t.text_secondary
+    } else {
+        t.text
+    };
     frame.rounded(rect, r, bg);
     if !accent {
         stroke_rounded_clean(frame, rect, r, 1.0, t.border_strong);
@@ -3167,6 +3211,40 @@ fn draw_action_pill(
         rect,
     );
     hits.items.push((rect, action));
+}
+
+/// Inline progress-fill button (`h = 28`, `r = 6`, aligned with Flint's `update_progress_button`).
+fn draw_progress_pill(frame: &mut Frame<'_>, rect: Rect, label: &str, pct: u8, t: &Theme) {
+    frame.rounded(rect, 6.0, control_surface(t));
+    let fill_w = ((rect.w - 2.0) * f32::from(pct.min(100)) / 100.0).max(0.0);
+    if fill_w > 0.5 {
+        let fill_col = t.accent_solid.alpha(if t.is_dark { 0.34 } else { 0.18 });
+        frame.rect_clipped(
+            Rect::new(rect.x + 1.0, rect.y + 1.0, fill_w, rect.h - 2.0),
+            [5.0, 0.0, 0.0, 5.0],
+            fill_col,
+            rect,
+        );
+    }
+    stroke_rounded_clean(
+        frame,
+        rect,
+        6.0,
+        1.0,
+        t.accent.alpha(if t.is_dark { 0.48 } else { 0.38 }),
+    );
+    let f = Font::ui(TYPE_LABEL).weight(FontWeight::MEDIUM);
+    let w = frame.measure(f, label);
+    frame.text(
+        f,
+        (
+            rect.x + (rect.w - w) * 0.5,
+            text_baseline_in(frame, f, rect),
+        ),
+        label,
+        t.accent,
+        rect,
+    );
 }
 
 /// CPUI-aligned `24×24` (`r = 6`) outline `−` / `+` stepper button centered on geometric `(cx, cy)`.

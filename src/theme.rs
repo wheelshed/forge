@@ -62,6 +62,7 @@ pub struct Theme {
     pub accent_dim: Color,
     /// Status colors.
     pub danger: Color,
+    #[allow(dead_code)]
     pub success: Color,
     /// Terminal foreground (`--super-tt-fg`).
     pub tt_fg: Color,
