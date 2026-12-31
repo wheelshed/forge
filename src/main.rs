@@ -63,8 +63,11 @@ fn main() {
                 let mut theme_id: Option<String> = None;
                 let mut settings = false;
                 let mut settings_page = SettingsPage::Themes;
-                let mut show_menu = false;
+                let mut menu_mode: Option<&str> = None;
                 let mut collapsed = false;
+                let mut single_pane = false;
+                let mut scrolled = false;
+                let mut hover_pos: Option<(f32, f32)> = None;
                 let mut j = i + 2;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -97,21 +100,36 @@ fn main() {
                                 j += 1;
                             }
                         }
-                        "--menu" => show_menu = true,
+                        "--menu" => menu_mode = Some("tab"),
+                        "--menu-pane" => menu_mode = Some("pane"),
                         "--collapsed" => collapsed = true,
+                        "--single" => single_pane = true,
+                        "--scrolled" => scrolled = true,
+                        "--hover" => {
+                            if let Some(v) = args.get(j + 1)
+                                && let Some((xs, ys)) = v.split_once(',')
+                                && let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>())
+                            {
+                                hover_pos = Some((x, y));
+                                j += 1;
+                            }
+                        }
                         _ => {}
                     }
                     j += 1;
                 }
-                if let Err(err) = dump_screenshot(
-                    PathBuf::from(out),
-                    theme,
-                    theme_id.as_deref(),
-                    settings,
+                if let Err(err) = dump_screenshot(ScreenshotOpts {
+                    out: PathBuf::from(out),
+                    mode: theme,
+                    theme_id: theme_id.as_deref(),
+                    settings_open: settings,
                     settings_page,
-                    show_menu,
+                    menu_mode,
                     collapsed,
-                ) {
+                    single_pane,
+                    scrolled,
+                    hover_pos,
+                }) {
                     eprintln!("[forge] 截屏失败: {err}");
                     std::process::exit(1);
                 }
@@ -142,31 +160,45 @@ fn print_help() {
     );
 }
 
-fn dump_screenshot(
+struct ScreenshotOpts<'a> {
     out: PathBuf,
     mode: ThemeMode,
-    theme_id: Option<&str>,
+    theme_id: Option<&'a str>,
     settings_open: bool,
     settings_page: SettingsPage,
-    show_menu: bool,
+    menu_mode: Option<&'a str>,
     collapsed: bool,
-) -> Result<(), String> {
+    single_pane: bool,
+    scrolled: bool,
+    hover_pos: Option<(f32, f32)>,
+}
+
+fn dump_screenshot(opts: ScreenshotOpts<'_>) -> Result<(), String> {
     let mut config = Config {
-        theme: mode,
-        sidebar_visible: !collapsed,
+        theme: opts.mode,
+        sidebar_visible: !opts.collapsed,
         ..Config::default()
     };
-    if let Some(id) = theme_id {
-        if mode == ThemeMode::Light {
+    if let Some(id) = opts.theme_id {
+        if opts.mode == ThemeMode::Light {
             config.light_theme = id.to_string();
         } else {
             config.dark_theme = id.to_string();
         }
     }
     let fonts = build_font_set(&config.font_family);
-    let system_dark = mode != ThemeMode::Light;
+    let system_dark = opts.mode != ThemeMode::Light;
     let theme = config.active_theme(system_dark);
-    let ws = Workspace::demo_for_screenshot();
+    let ws = if opts.single_pane {
+        Workspace::demo_single_pane_for_screenshot()
+    } else {
+        Workspace::demo_for_screenshot()
+    };
+    if opts.scrolled
+        && let Some(pane) = ws.active_pane()
+    {
+        pane.scroll_lines(10);
+    }
     let demo_fonts = vec![
         "Maple Mono NF CN".to_string(),
         "Sarasa Mono SC".to_string(),
@@ -174,11 +206,19 @@ fn dump_screenshot(
         "SF Mono".to_string(),
         "Menlo".to_string(),
     ];
-    let menu = show_menu.then_some(ContextMenu {
-        x: 136.0,
-        y: 88.0,
-        kind: ContextMenuKind::Tab(0),
-    });
+    let menu = match opts.menu_mode {
+        Some("tab") => Some(ContextMenu {
+            x: 136.0,
+            y: 96.0,
+            kind: ContextMenuKind::Tab(0),
+        }),
+        Some("pane") => ws.active_pane_id().map(|id| ContextMenu {
+            x: 420.0,
+            y: 180.0,
+            kind: ContextMenuKind::Pane(id),
+        }),
+        _ => None,
+    };
 
     let (w, h, scale) = (1120.0, 720.0, 2.0);
     let mut renderer = Renderer::offscreen_with(w, h, scale, theme.sidebar, &fonts)
@@ -191,17 +231,20 @@ fn dump_screenshot(
         theme,
         update_state: &UpdateState::UpToDate,
         supports_silent_auto: true,
-        hover_pos: None,
+        hover_pos: opts.hover_pos,
         cursor_visible: true,
         preedit: "",
         preedit_caret: 0,
-        settings_open,
-        settings_page,
+        settings_open: opts.settings_open,
+        settings_page: opts.settings_page,
         system_dark,
         mono_fonts: &demo_fonts,
         font_list_scroll: 0.0,
         context_menu: menu.as_ref(),
         window_focused: true,
+        window_maximized: false,
+        dragging_scrollbar: None,
+        dragging_sidebar: false,
     };
 
     renderer.draw(|frame| {
@@ -221,17 +264,17 @@ fn dump_screenshot(
         rgba.extend_from_slice(&[r, g, b, a]);
     }
 
-    if let Some(parent) = out.parent()
+    if let Some(parent) = opts.out.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let file = File::create(&out).map_err(|e| e.to_string())?;
+    let file = File::create(&opts.out).map_err(|e| e.to_string())?;
     let mut encoder = png::Encoder::new(BufWriter::new(file), pw, ph);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-    println!("Saved {}x{} screenshot to {}", pw, ph, out.display());
+    println!("Saved {}x{} screenshot to {}", pw, ph, opts.out.display());
     Ok(())
 }

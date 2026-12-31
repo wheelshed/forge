@@ -70,8 +70,14 @@ pub struct Config {
     pub fade_inactive: bool,
     /// Left vertical tab sidebar open on startup.
     pub sidebar_visible: bool,
-    /// Left sidebar width in logical pixels (default 186.0, matching Rex).
+    /// Left sidebar width in logical pixels (default 196.0).
     pub sidebar_width: f32,
+    /// Remembered unmaximized window width in logical pixels.
+    pub window_width: f32,
+    /// Remembered unmaximized window height in logical pixels.
+    pub window_height: f32,
+    /// Whether the window was last left maximized.
+    pub window_maximized: bool,
     /// Optional shell override (empty uses `$SHELL` or `/bin/bash`).
     pub shell: String,
     /// Scrollback history line limit.
@@ -97,7 +103,10 @@ impl Default for Config {
             pane_padding: PanePadding::Normal,
             fade_inactive: true,
             sidebar_visible: true,
-            sidebar_width: 186.0,
+            sidebar_width: 196.0,
+            window_width: 1120.0,
+            window_height: 740.0,
+            window_maximized: false,
             shell: String::new(),
             scrollback: 10_000,
             update_mode: UpdateMode::Prompt,
@@ -130,7 +139,9 @@ impl Config {
         let mut cfg: Self = toml::from_str(&raw).unwrap_or_default();
         cfg.font_size = cfg.font_size.clamp(9.0, 32.0);
         cfg.line_height_pct = cfg.line_height_pct.clamp(85, 180);
-        cfg.sidebar_width = cfg.sidebar_width.clamp(140.0, 320.0);
+        cfg.sidebar_width = cfg.sidebar_width.clamp(150.0, 360.0);
+        cfg.window_width = cfg.window_width.clamp(480.0, 4096.0);
+        cfg.window_height = cfg.window_height.clamp(320.0, 2160.0);
         cfg.scrollback = cfg.scrollback.clamp(500, 100_000);
         cfg
     }

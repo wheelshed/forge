@@ -26,7 +26,7 @@ use crate::workspace::Workspace;
 pub const OUTER_GAP: f32 = 8.0;
 pub const CARD_RADIUS: f32 = 8.0;
 pub const PANE_HEADER_H: f32 = 32.0;
-pub const TOP_BAR_H: f32 = 42.0;
+pub const TOP_BAR_H: f32 = 40.0;
 
 /// Fixed 4-tier UI typography scale (`huacnlee/nex` `src/ui/tokens.ts`).
 /// No ad-hoc fractional font sizes anywhere in UI chrome.
@@ -150,13 +150,16 @@ pub struct ContextMenu {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitAction {
+    TitlebarDrag(Option<PaneId>),
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowClose,
     ToggleSidebar,
     NewTab,
     SelectTab(usize),
     CloseTab(usize),
     MoveTabUp(usize),
     MoveTabDown(usize),
-    ToggleTheme,
     ToggleSettings,
     PaneBody(PaneId),
     PaneSplitRight(PaneId),
@@ -165,7 +168,9 @@ pub enum HitAction {
     PaneClose(PaneId),
     PaneCopy(PaneId),
     PanePaste(PaneId),
+    PaneSelectAll(PaneId),
     PaneClear(PaneId),
+    PaneReset(PaneId),
     ContextDismiss,
     SettingsClose,
     SettingsNoop,
@@ -188,12 +193,22 @@ pub enum HitAction {
     SettingsUpdateAction,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollbarHit {
+    pub pane_id: PaneId,
+    pub track: Rect,
+    pub thumb_h: f32,
+    pub history: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct HitMap {
     pub items: Vec<(Rect, HitAction)>,
     pub tabs: TabScroll,
     pub tab_rows: Vec<(usize, Rect)>,
     pub panes: Vec<(PaneId, Rect, Rect)>, // (id, card_rect, grid_rect)
+    pub scrollbars: Vec<ScrollbarHit>,
+    pub sidebar_resize: Option<Rect>,
     pub dividers: Vec<DividerHit>,
     pub workspace_area: Rect,
     pub font_list_rect: Option<Rect>,
@@ -279,6 +294,18 @@ impl HitMap {
             .find(|(_, card, _)| rect_contains(*card, x, y))
             .map(|&(id, _, grid)| (id, grid))
     }
+
+    pub fn hit_scrollbar(&self, x: f32, y: f32) -> Option<ScrollbarHit> {
+        self.scrollbars
+            .iter()
+            .copied()
+            .find(|sb| rect_contains(sb.track, x, y))
+    }
+
+    pub fn hit_sidebar_resize(&self, x: f32, y: f32) -> bool {
+        self.sidebar_resize
+            .is_some_and(|r| rect_contains(r, x, y))
+    }
 }
 
 pub fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
@@ -303,6 +330,9 @@ pub struct RenderState<'a> {
     pub font_list_scroll: f32,
     pub context_menu: Option<&'a ContextMenu>,
     pub window_focused: bool,
+    pub window_maximized: bool,
+    pub dragging_scrollbar: Option<PaneId>,
+    pub dragging_sidebar: bool,
 }
 
 pub fn compute_cell_metrics(
@@ -334,7 +364,7 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
     hits.cell_w = cell_w;
     hits.line_h = line_h;
 
-    // Unified Rex chrome ground (sidebar + outer pane gutter share one surface, no hard divider).
+    // Unified chrome ground (sidebar + outer pane gutter share one seamless surface).
     frame.rect(bounds, t.sidebar);
 
     let sidebar_w = if state.config.sidebar_visible {
@@ -346,12 +376,24 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
     if state.config.sidebar_visible {
         let sidebar_rect = Rect::new(0.0, 0.0, sidebar_w, bounds.h);
         draw_sidebar(frame, state, sidebar_rect, &mut hits);
+        let resize_r = Rect::new(sidebar_w - 3.0, 0.0, 6.0, bounds.h);
+        hits.sidebar_resize = Some(resize_r);
+        if state.dragging_sidebar || is_hovered(state.hover_pos, resize_r) {
+            frame.rect(
+                Rect::new(sidebar_w - 0.5, OUTER_GAP, 1.0, (bounds.h - OUTER_GAP * 2.0).max(0.0)),
+                t.border_strong,
+            );
+        }
     } else {
         let top_rect = Rect::new(0.0, 0.0, bounds.w, TOP_BAR_H);
+        hits.items.push((top_rect, HitAction::TitlebarDrag(None)));
         draw_collapsed_topbar(frame, state, top_rect, &mut hits);
     }
 
-    // Comfortable pane area: `8px` gutter matching `huacnlee/nex` (`size.paneInset = 8`).
+    // Aligned with `huacnlee/nex` (`App.tsx` + `Panes.tsx`):
+    // - With sidebar open: panes start directly at the window top (`OUTER_GAP = 8px`),
+    //   zero wasted titlebar strip above the terminal.
+    // - With sidebar collapsed: panes sit directly below the horizontal tab bar (`TOP_BAR_H`).
     let ws_x = if state.config.sidebar_visible {
         sidebar_w
     } else {
@@ -378,6 +420,13 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
         let multi_pane = tab.pane_count() > 1;
         for (pane_id, card_rect) in pane_rects {
             let is_active = pane_id == tab.active_pane;
+            let is_zoomed = tab.zoomed == Some(pane_id);
+            let is_top_row = is_zoomed || (card_rect.y - ws_area.y).abs() < 1.5;
+            let is_top_right = is_zoomed
+                || (is_top_row
+                    && ((card_rect.x + card_rect.w) - (ws_area.x + ws_area.w)).abs() < 1.5);
+            let pane_titlebar = state.config.sidebar_visible && is_top_row;
+            let pane_win_controls = state.config.sidebar_visible && is_top_right;
             let dim_inactive =
                 state.config.fade_inactive && multi_pane && tab.zoomed.is_none() && !is_active;
             if let Some(pane) = state.workspace.panes.get(&pane_id) {
@@ -388,8 +437,10 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
                     card_rect,
                     is_active,
                     dim_inactive,
-                    tab.zoomed == Some(pane_id),
+                    is_zoomed,
                     multi_pane,
+                    pane_titlebar,
+                    pane_win_controls,
                     cell_w,
                     line_h,
                     baseline_off,
@@ -411,21 +462,97 @@ pub fn draw_window(frame: &mut Frame<'_>, state: &RenderState<'_>) -> HitMap {
         draw_context_menu(frame, state, menu, bounds, &mut hits);
     }
 
+    // Crisp 1px outer border for frameless CSD window when not maximized (matching Flint).
+    if !state.window_maximized {
+        let border = t.border;
+        frame.rect(Rect::new(0.0, 0.0, bounds.w, 1.0), border);
+        frame.rect(
+            Rect::new(0.0, (bounds.h - 1.0).max(0.0), bounds.w, 1.0),
+            border,
+        );
+        frame.rect(Rect::new(0.0, 0.0, 1.0, bounds.h), border);
+        frame.rect(
+            Rect::new((bounds.w - 1.0).max(0.0), 0.0, 1.0, bounds.h),
+            border,
+        );
+    }
+
     hits
 }
 
-/// Rex left vertical sidebar (`huacnlee/nex` `Sidebar.tsx` + user's live Rex screenshot):
-/// - Same ground as outer window, NO hard vertical divider line in Comfortable mode.
-/// - Clean icon-only top bar (no title wordmark), subtle session label, single-line `30px`
-///   full-capsule (`r=15`) tab rows with dark green-`>_` terminal badges.
-/// - Quiet icon-only bottom bar with NO horizontal rule.
+/// Self-drawn frameless window controls (`−` minimize, `□` maximize/restore, `×` close).
+/// Returns the left x-coordinate of the control group so adjacent buttons stay cleanly separated.
+fn draw_window_controls(
+    frame: &mut Frame<'_>,
+    state: &RenderState<'_>,
+    bar: Rect,
+    right_pad: f32,
+    hits: &mut HitMap,
+) -> f32 {
+    let t = state.theme;
+    let btn_w = 28.0;
+    let btn_h = 24.0;
+    let gap = 2.0;
+    let by = bar.y + ((bar.h - btn_h) * 0.5).round();
+    let close_r = Rect::new(bar.x + bar.w - right_pad - btn_w, by, btn_w, btn_h);
+    let max_r = Rect::new(close_r.x - gap - btn_w, by, btn_w, btn_h);
+    let min_r = Rect::new(max_r.x - gap - btn_w, by, btn_w, btn_h);
+
+    let max_icon = if state.window_maximized {
+        Icon::WindowRestore
+    } else {
+        Icon::WindowMaximize
+    };
+    draw_icon_button(
+        frame,
+        state,
+        min_r,
+        Icon::WindowMinimize,
+        false,
+        hits,
+        HitAction::WindowMinimize,
+    );
+    draw_icon_button(
+        frame,
+        state,
+        max_r,
+        max_icon,
+        false,
+        hits,
+        HitAction::WindowToggleMaximize,
+    );
+
+    let close_hovered = is_hovered(state.hover_pos, close_r);
+    if close_hovered {
+        frame.rounded(close_r, 6.0, t.danger);
+    }
+    let close_col = if close_hovered {
+        rgb(255, 255, 255)
+    } else {
+        t.text_secondary
+    };
+    draw_icon(frame, Icon::Close, close_r, close_col);
+    hits.items.push((close_r, HitAction::WindowClose));
+    min_r.x
+}
+
+/// Left vertical sidebar (`nex/src/workspace/Sidebar.tsx`):
+/// - Top `40px` bar drags the window and holds `[Sidebar]` + `[+]`.
+/// - Tab rows (`30px`, `r=6` Winc/CPUI selected tint) show smart folder/program titles.
+/// - Bottom `⚙ 设置` row aligns flush with the bottom of the terminal card (`8px` inset).
 fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits: &mut HitMap) {
     let t = state.theme;
 
-    // Top bar (40px): sidebar toggle on left, `+` new tab on right.
-    let top_h = 40.0;
-    let toggle_btn = Rect::new(rect.x + 10.0, rect.y + 7.0, 26.0, 26.0);
-    let new_btn = Rect::new(rect.x + rect.w - 36.0, rect.y + 7.0, 26.0, 26.0);
+    // Top row aligned with the top pane card's 32px header (`y = OUTER_GAP..OUTER_GAP+PANE_HEADER_H`,
+    // optical centerline `y = 24`) so sidebar controls, pane titles, and window buttons share one axis.
+    let top_h = OUTER_GAP + PANE_HEADER_H;
+    hits.items.push((
+        Rect::new(rect.x, rect.y, rect.w, top_h),
+        HitAction::TitlebarDrag(None),
+    ));
+    let btn_y = rect.y + OUTER_GAP + ((PANE_HEADER_H - 26.0) * 0.5).round();
+    let toggle_btn = Rect::new(rect.x + 8.0, btn_y, 26.0, 26.0);
+    let new_btn = Rect::new(rect.x + rect.w - 34.0, btn_y, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -445,21 +572,21 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         HitAction::NewTab,
     );
 
-    // Subtle host/session header (`NAME_HEIGHT = 28` in `Sidebar.tsx`).
+    // Subtle host/session header aligned with the tab icons below.
     let session_y = rect.y + top_h + 2.0;
     let sec_font = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
     let host_row = Rect::new(rect.x + 12.0, session_y, rect.w - 24.0, 22.0);
-    let host_icon_r = Rect::new(rect.x + 12.0, session_y + 4.0, 14.0, 14.0);
+    let host_icon_r = Rect::new(rect.x + 13.0, session_y + 4.0, 14.0, 14.0);
     draw_icon(frame, Icon::Laptop, host_icon_r, t.text_tertiary);
     frame.text(
         sec_font,
-        (rect.x + 31.0, text_baseline_in(frame, sec_font, host_row)),
+        (rect.x + 32.0, text_baseline_in(frame, sec_font, host_row)),
         "Local",
         t.text_secondary,
         rect,
     );
 
-    let footer_h = 40.0;
+    let footer_h = 46.0;
     let list_top = session_y + 28.0;
     let list_clip = Rect::new(
         rect.x,
@@ -554,30 +681,43 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         }
     });
 
-    // Bottom utility bar (`h=40`, NO divider line, matching Rex screenshot).
-    let foot_y = rect.y + rect.h - footer_h;
-    let settings_btn = Rect::new(rect.x + 10.0, foot_y + 7.0, 26.0, 26.0);
-    let theme_btn = Rect::new(rect.x + rect.w - 36.0, foot_y + 7.0, 26.0, 26.0);
-    draw_icon_button(
-        frame,
-        state,
-        settings_btn,
-        Icon::SettingsCircle,
-        state.settings_open,
-        hits,
-        HitAction::ToggleSettings,
+    // Bottom settings row aligned flush with the bottom of the terminal card (`OUTER_GAP` = 8px).
+    let settings_row = Rect::new(
+        rect.x + 8.0,
+        rect.y + rect.h - OUTER_GAP - 30.0,
+        rect.w - 16.0,
+        30.0,
     );
-    draw_icon_button(
-        frame,
-        state,
-        theme_btn,
-        if t.is_dark { Icon::Sun } else { Icon::Moon },
-        false,
-        hits,
-        HitAction::ToggleTheme,
+    let settings_hovered = is_hovered(state.hover_pos, settings_row);
+    if state.settings_open {
+        frame.rounded(settings_row, 6.0, t.selected);
+    } else if settings_hovered {
+        frame.rounded(settings_row, 6.0, t.hover);
+    }
+    let settings_col = if state.settings_open || settings_hovered {
+        t.text
+    } else {
+        t.text_secondary
+    };
+    let gear_r = Rect::new(settings_row.x + 5.0, settings_row.y + 5.0, 20.0, 20.0);
+    draw_icon(frame, Icon::Gear, gear_r, settings_col);
+    let settings_font = if state.settings_open {
+        ui_13.weight(FontWeight::MEDIUM)
+    } else {
+        ui_13
+    };
+    frame.text(
+        settings_font,
+        (
+            settings_row.x + 31.0,
+            text_baseline_in(frame, settings_font, settings_row),
+        ),
+        "设置",
+        settings_col,
+        settings_row,
     );
 
-    // Subtle update pill ONLY when an update is actionable.
+    // Subtle update pill on the right side of the settings row ONLY when actionable.
     let update_badge = match state.update_state {
         UpdateState::Available(_) => Some(("有更新", t.accent)),
         UpdateState::ReadyToRestart(_) => Some(("重启更新", t.success)),
@@ -585,9 +725,15 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
         _ => None,
     };
     if let Some((label, color)) = update_badge {
-        let badge_r = Rect::new(rect.x + 42.0, foot_y + 9.0, rect.w - 84.0, 22.0);
-        frame.rounded(badge_r, 11.0, t.accent_dim);
         let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
+        let bw = (frame.measure(f, label) + 14.0).min(78.0);
+        let badge_r = Rect::new(
+            settings_row.x + settings_row.w - bw - 6.0,
+            settings_row.y + 5.0,
+            bw,
+            20.0,
+        );
+        frame.rounded(badge_r, 10.0, t.accent_dim);
         let w = frame.measure(f, label);
         frame.text(
             f,
@@ -599,12 +745,12 @@ fn draw_sidebar(frame: &mut Frame<'_>, state: &RenderState<'_>, rect: Rect, hits
             color,
             badge_r,
         );
-        hits.items.push((badge_r, HitAction::ToggleSettings));
     }
+    hits.items.push((settings_row, HitAction::ToggleSettings));
 }
 
-/// Collapsed horizontal tab toolbar (`huacnlee/nex` `Toolbar.tsx`: `30px` full-capsule tabs,
-/// hairline vertical dividers between plain tabs, seamless ground with no bottom rule).
+/// Collapsed horizontal tab toolbar integrated into the frameless titlebar:
+/// `[Sidebar]` + horizontal tabs + draggable gap + `[+]` `[⚙]` `|` `[−] [□] [×]`.
 fn draw_collapsed_topbar(
     frame: &mut Frame<'_>,
     state: &RenderState<'_>,
@@ -612,7 +758,8 @@ fn draw_collapsed_topbar(
     hits: &mut HitMap,
 ) {
     let t = state.theme;
-    let toggle_btn = Rect::new(10.0, 8.0, 26.0, 26.0);
+    let btn_y = rect.y + ((rect.h - 26.0) * 0.5).round();
+    let toggle_btn = Rect::new(8.0, btn_y, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -623,8 +770,10 @@ fn draw_collapsed_topbar(
         HitAction::ToggleSidebar,
     );
 
-    let strip_w = (rect.w - 44.0 - 104.0).max(0.0);
-    let strip_rect = Rect::new(44.0, 0.0, strip_w, rect.h);
+    let right_reserved = 186.0;
+    let strip_x = 40.0;
+    let strip_w = (rect.w - strip_x - right_reserved).max(0.0);
+    let strip_rect = Rect::new(strip_x, 0.0, strip_w, rect.h);
     let capacity = ((strip_w + 4.0) / 136.0) as usize;
     let range = hits.tabs.visible(
         strip_rect,
@@ -636,9 +785,16 @@ fn draw_collapsed_topbar(
     let step = ((strip_w + 4.0) / range.len().max(1) as f32)
         .floor()
         .min(184.0);
+    let pill_h = 28.0;
+    let pill_y = rect.y + ((rect.h - pill_h) * 0.5).round();
     let hovered_idx = state.hover_pos.and_then(|(hx, hy)| {
         for (slot, idx) in range.clone().enumerate() {
-            let r = Rect::new(44.0 + slot as f32 * step, 6.0, (step - 4.0).max(60.0), 30.0);
+            let r = Rect::new(
+                strip_x + slot as f32 * step,
+                pill_y,
+                (step - 4.0).max(60.0),
+                pill_h,
+            );
             if rect_contains(r, hx, hy) {
                 return Some(idx);
             }
@@ -649,7 +805,12 @@ fn draw_collapsed_topbar(
     for (slot, idx) in range.clone().enumerate() {
         let tab = &state.workspace.tabs[idx];
         let (title, cwd) = state.workspace.tab_header(tab);
-        let pill = Rect::new(44.0 + slot as f32 * step, 6.0, (step - 4.0).max(60.0), 30.0);
+        let pill = Rect::new(
+            strip_x + slot as f32 * step,
+            pill_y,
+            (step - 4.0).max(60.0),
+            pill_h,
+        );
         let active = idx == state.workspace.active_tab;
         let hovered = hovered_idx == Some(idx);
 
@@ -659,11 +820,17 @@ fn draw_collapsed_topbar(
             frame.rounded(pill, 6.0, t.hover);
         }
 
-        let badge = Rect::new(pill.x + 5.0, pill.y + 5.0, 20.0, 20.0);
+        let badge = Rect::new(pill.x + 4.0, pill.y + 4.0, 20.0, 20.0);
         draw_terminal_badge(frame, badge, t);
 
-        let text_left = pill.x + 31.0;
-        let text_clip = Rect::new(text_left, pill.y, (pill.w - 40.0).max(10.0), pill.h);
+        let show_close = hovered && state.workspace.tabs.len() > 1;
+        let text_left = pill.x + 30.0;
+        let text_right = if show_close {
+            pill.x + pill.w - 24.0
+        } else {
+            pill.x + pill.w - 8.0
+        };
+        let text_clip = Rect::new(text_left, pill.y, (text_right - text_left).max(10.0), pill.h);
         let f = if active {
             ui_13.weight(FontWeight::MEDIUM)
         } else {
@@ -683,8 +850,8 @@ fn draw_collapsed_topbar(
         );
         let tw = frame.measure(f, &title);
         let cwd_x = text_left + tw + 6.0;
-        if !cwd.is_empty() && cwd_x + 12.0 < text_clip.x + text_clip.w {
-            let avail = (text_clip.x + text_clip.w) - cwd_x;
+        if !cwd.is_empty() && cwd_x + 12.0 < text_right {
+            let avail = text_right - cwd_x;
             let fitted = truncate_to_width(frame, ui_13, &cwd, avail);
             let cwd_col = if active {
                 t.text_secondary
@@ -705,18 +872,35 @@ fn draw_collapsed_topbar(
                 rgba(31, 35, 40, 36)
             };
             frame.rect(
-                Rect::new(pill.x + pill.w + 2.0, pill.y + 7.0, 1.0, 16.0),
+                Rect::new(pill.x + pill.w + 2.0, pill.y + 6.0, 1.0, 16.0),
                 div_col,
             );
         }
 
         hits.tab_rows.push((idx, pill));
         hits.items.push((pill, HitAction::SelectTab(idx)));
+
+        if show_close {
+            let close_r = Rect::new(pill.x + pill.w - 22.0, pill.y + 4.0, 20.0, 20.0);
+            draw_icon_button(
+                frame,
+                state,
+                close_r,
+                Icon::Close,
+                false,
+                hits,
+                HitAction::CloseTab(idx),
+            );
+        }
     }
 
-    let new_btn = Rect::new(rect.w - 94.0, 8.0, 26.0, 26.0);
-    let theme_btn = Rect::new(rect.w - 64.0, 8.0, 26.0, 26.0);
-    let settings_btn = Rect::new(rect.w - 34.0, 8.0, 26.0, 26.0);
+    let win_left = draw_window_controls(frame, state, rect, 8.0, hits);
+    frame.rect(
+        Rect::new(win_left - 8.0, rect.y + (rect.h - 14.0) * 0.5, 1.0, 14.0),
+        t.border,
+    );
+    let settings_btn = Rect::new(win_left - 41.0, btn_y, 26.0, 26.0);
+    let new_btn = Rect::new(win_left - 71.0, btn_y, 26.0, 26.0);
     draw_icon_button(
         frame,
         state,
@@ -729,17 +913,8 @@ fn draw_collapsed_topbar(
     draw_icon_button(
         frame,
         state,
-        theme_btn,
-        if t.is_dark { Icon::Sun } else { Icon::Moon },
-        false,
-        hits,
-        HitAction::ToggleTheme,
-    );
-    draw_icon_button(
-        frame,
-        state,
         settings_btn,
-        Icon::SettingsCircle,
+        Icon::Gear,
         state.settings_open,
         hits,
         HitAction::ToggleSettings,
@@ -783,6 +958,8 @@ fn draw_pane_card(
     dim_inactive: bool,
     is_zoomed: bool,
     multi_pane: bool,
+    is_titlebar: bool,
+    has_window_controls: bool,
     cell_w: f32,
     line_h: f32,
     baseline_off: f32,
@@ -805,7 +982,7 @@ fn draw_pane_card(
     // Clean 1px Winc card border (`border_strong` distinguishes active pane in both dark & light).
     let rim_col = if is_active { t.border_strong } else { t.border };
 
-    // Rounded Rex card — header and terminal share ONE seamless surface (NO divider rule!).
+    // Rounded card — header and terminal share ONE seamless surface (NO divider rule).
     frame.rounded(card, CARD_RADIUS, card_bg);
     stroke_rounded_clean(frame, card, CARD_RADIUS, 1.0, rim_col);
 
@@ -825,7 +1002,19 @@ fn draw_pane_card(
     draw_icon(frame, Icon::Terminal, icon_r, title_col);
 
     let show_controls = is_active || is_hovered(state.hover_pos, card);
-    let controls_w = if show_controls { 108.0 } else { 12.0 };
+    let min_w = if has_window_controls { 250.0 } else { 180.0 };
+    let draw_pane_btns = show_controls && card.w > min_w;
+    let pane_btns_w = if draw_pane_btns {
+        if multi_pane { 102.0 } else { 54.0 }
+    } else {
+        8.0
+    };
+    let win_btns_w = if has_window_controls {
+        if draw_pane_btns { 104.0 } else { 96.0 }
+    } else {
+        0.0
+    };
+    let controls_w = pane_btns_w + win_btns_w;
     let text_left = header.x + 31.0;
     let text_clip = Rect::new(
         text_left,
@@ -835,31 +1024,48 @@ fn draw_pane_card(
     );
     let title_font = Font::ui(TYPE_BODY).weight(FontWeight::MEDIUM);
     let cwd_font = Font::ui(TYPE_BODY);
-    let title = pane.display_title();
-    let cwd = pane.display_cwd();
-    let title_w = frame.measure(title_font, title);
+    let (title, cwd) = pane.pane_title_parts();
+    let title_w = frame.measure(title_font, &title);
     let baseline = text_baseline_in(frame, title_font, header);
     frame.text(
         title_font,
         (text_left, baseline),
-        title,
+        &title,
         title_col,
         text_clip,
     );
-    frame.text(
-        cwd_font,
-        (text_left + title_w + 6.0, baseline),
-        &cwd,
-        cwd_col,
-        text_clip,
-    );
+    if !cwd.is_empty() {
+        let cwd_x = text_left + title_w + 6.0;
+        let avail = (text_clip.x + text_clip.w) - cwd_x;
+        if avail > 16.0 {
+            let fitted = truncate_to_width(frame, cwd_font, &cwd, avail);
+            frame.text(cwd_font, (cwd_x, baseline), &fitted, cwd_col, text_clip);
+        }
+    }
 
-    // Register card body BEFORE header buttons so buttons win hit-testing.
+    // Register card body BEFORE header drag & buttons so buttons win hit-testing.
     hits.items.push((card, HitAction::PaneBody(pane.id)));
+    if is_titlebar {
+        hits.items.push((header, HitAction::TitlebarDrag(Some(pane.id))));
+    }
+
+    // Aligned with `nex/src/workspace/Panes.tsx`: when the sidebar is open off macOS,
+    // the top-right pane's header holds the frameless window controls at its far right.
+    let mut pane_btn_right = header.x + header.w - 6.0;
+    if has_window_controls {
+        let win_left = draw_window_controls(frame, state, header, 4.0, hits);
+        if show_controls && card.w > 260.0 {
+            frame.rect(
+                Rect::new(win_left - 6.0, header.y + 9.0, 1.0, 14.0),
+                t.border,
+            );
+        }
+        pane_btn_right = win_left - 11.0;
+    }
 
     // `Panes.tsx:274`: 24px buttons placed 24px apart (0px gap) on focused/hovered pane.
-    if show_controls && card.w > 180.0 {
-        let mut bx = header.x + header.w - 30.0;
+    if draw_pane_btns {
+        let mut bx = pane_btn_right - 24.0;
         let by = header.y + 4.0;
         if multi_pane {
             draw_icon_button(
@@ -924,6 +1130,40 @@ fn draw_pane_card(
         line_h,
         baseline_off,
     );
+
+    // Thin-at-rest scrollbar over the right padding (aligned with ELYTerminal `src/term/scrollbar.rs`).
+    let (history, screen, offset) = pane.scroll_span();
+    if history > 0 && grid.h >= 36.0 {
+        let track = Rect::new(
+            card.x + card.w - 11.0,
+            grid.y + 2.0,
+            9.0,
+            (grid.h - 4.0).max(20.0),
+        );
+        let share = screen as f32 / (history + screen) as f32;
+        let thumb_h = (track.h * share).clamp(24.0, track.h);
+        let ratio = 1.0 - (offset as f32 / history as f32);
+        let thumb_y = track.y + (track.h - thumb_h) * ratio;
+        let busy = state.dragging_scrollbar == Some(pane.id) || is_hovered(state.hover_pos, track);
+        let thumb_w = if busy { 5.5 } else { 2.5 };
+        let thumb_x = card.x + card.w - 3.5 - thumb_w;
+        let thumb_col = if busy {
+            t.text.alpha(0.42)
+        } else {
+            t.text.alpha(0.20)
+        };
+        frame.rounded(
+            Rect::new(thumb_x, thumb_y, thumb_w, thumb_h),
+            thumb_w * 0.5,
+            thumb_col,
+        );
+        hits.scrollbars.push(ScrollbarHit {
+            pane_id: pane.id,
+            track,
+            thumb_h,
+            history,
+        });
+    }
 
     (grid, cursor_rect)
 }
@@ -1239,7 +1479,7 @@ fn draw_terminal_grid(
             let msg = format!("↑ {display_offset}");
             let f = Font::ui(TYPE_CAPTION).weight(FontWeight::MEDIUM);
             let w = frame.measure(f, &msg) + 14.0;
-            let pill = Rect::new(grid.x + grid.w - w - 4.0, grid.y + 4.0, w, 20.0);
+            let pill = Rect::new(grid.x + grid.w - w - 10.0, grid.y + 4.0, w, 20.0);
             frame.rounded(pill, 10.0, t.raised);
             stroke_rounded_clean(frame, pill, 10.0, 1.0, t.border);
             frame.text(
@@ -1333,6 +1573,12 @@ fn draw_context_menu(
                     action: HitAction::PanePaste(pane_id),
                     disabled: false,
                 },
+                Entry::Item {
+                    label: "全选",
+                    shortcut: "",
+                    action: HitAction::PaneSelectAll(pane_id),
+                    disabled: false,
+                },
                 Entry::Sep,
                 Entry::Item {
                     label: "向右分屏",
@@ -1354,9 +1600,15 @@ fn draw_context_menu(
                 },
                 Entry::Sep,
                 Entry::Item {
-                    label: "清屏",
-                    shortcut: "",
+                    label: "清空屏幕与历史",
+                    shortcut: "Ctrl+Shift+K",
                     action: HitAction::PaneClear(pane_id),
+                    disabled: false,
+                },
+                Entry::Item {
+                    label: "重置终端",
+                    shortcut: "",
+                    action: HitAction::PaneReset(pane_id),
                     disabled: false,
                 },
                 Entry::Item {
@@ -2431,7 +2683,8 @@ fn draw_settings_shortcuts(frame: &mut Frame<'_>, state: &RenderState<'_>, body:
         ("折叠 / 展开左侧栏", "Ctrl+Shift+B"),
         ("切换相邻分屏", "Alt+方向键"),
         ("复制 / 粘贴", "Ctrl+Shift+C / V"),
-        ("缩放 / 重置字号", "Ctrl+ = / - / 0"),
+        ("清空屏幕与历史", "Ctrl+Shift+K"),
+        ("缩放 / 重置字号", "Ctrl+滚轮 / 0"),
     ];
     let row_h = FORM_ROW_H;
     let card = Rect::new(body.x, body.y + 22.0, body.w, rows.len() as f32 * row_h);
@@ -2664,12 +2917,12 @@ enum Icon {
     SplitDown,
     Zoom,
     Close,
-    SettingsCircle,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
     Gear,
     Palette,
     Command,
-    Sun,
-    Moon,
 }
 
 fn draw_icon_button(
@@ -2745,21 +2998,51 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
             p.move_to(cx - 3.6, cy - 3.6).line_to(cx + 3.6, cy + 3.6);
             p.move_to(cx + 3.6, cy - 3.6).line_to(cx - 3.6, cy + 3.6);
         }
-        Icon::SettingsCircle => {
-            // Rex's bottom-left circular 3-line menu icon (`media_1798630551963`).
-            p.arc((cx, cy), 6.2, 0.0, std::f32::consts::TAU);
-            p.move_to(cx - 3.0, cy - 2.2).line_to(cx + 3.0, cy - 2.2);
-            p.move_to(cx - 3.0, cy).line_to(cx + 3.0, cy);
-            p.move_to(cx - 3.0, cy + 2.2).line_to(cx + 3.0, cy + 2.2);
+        Icon::WindowMinimize => {
+            p.move_to(cx - 4.5, cy).line_to(cx + 4.5, cy);
+        }
+        Icon::WindowMaximize => {
+            add_rect_path(&mut p, cx - 4.2, cy - 4.2, 8.4, 8.4);
+        }
+        Icon::WindowRestore => {
+            // Front square + top-right offset back frame.
+            add_rect_path(&mut p, cx - 4.4, cy - 2.4, 6.8, 6.8);
+            p.move_to(cx - 2.4, cy - 2.4)
+                .line_to(cx - 2.4, cy - 4.4)
+                .line_to(cx + 4.4, cy - 4.4)
+                .line_to(cx + 4.4, cy + 2.4)
+                .line_to(cx + 2.4, cy + 2.4);
         }
         Icon::Gear => {
-            p.arc((cx, cy), 2.5, 0.0, std::f32::consts::TAU);
-            for i in 0..6 {
-                let a = i as f32 * std::f32::consts::TAU / 6.0;
-                let (s, c) = a.sin_cos();
-                p.move_to(cx + c * 4.2, cy + s * 4.2)
-                    .line_to(cx + c * 5.6, cy + s * 5.6);
+            // Clean 8-tooth Lucide-style cog outline + center ring.
+            let teeth = 8usize;
+            let step = std::f32::consts::TAU / teeth as f32;
+            let r_out = 6.1_f32;
+            let r_in = 4.45_f32;
+            let mut started = false;
+            for i in 0..teeth {
+                let base = i as f32 * step;
+                let pts = [
+                    (base - step * 0.28, r_in),
+                    (base - step * 0.14, r_out),
+                    (base + step * 0.14, r_out),
+                    (base + step * 0.28, r_in),
+                ];
+                for (angle, radius) in pts {
+                    let (s, c) = angle.sin_cos();
+                    let px = cx + c * radius;
+                    let py = cy + s * radius;
+                    if !started {
+                        p.move_to(px, py);
+                        started = true;
+                    } else {
+                        p.line_to(px, py);
+                    }
+                }
             }
+            p.close();
+            p.move_to(cx + 2.1, cy);
+            p.arc((cx, cy), 2.1, 0.0, std::f32::consts::TAU);
         }
         Icon::Palette => {
             // Clean painter's palette ring + 4 pigment dots along upper arc.
@@ -2780,26 +3063,6 @@ fn draw_icon(frame: &mut Frame<'_>, icon: Icon, rect: Rect, color: Color) {
                 p.move_to(cx + dx + 1.4, cy + dy);
                 p.arc((cx + dx, cy + dy), 1.4, 0.0, std::f32::consts::TAU);
             }
-        }
-        Icon::Sun => {
-            p.arc((cx, cy), 2.8, 0.0, std::f32::consts::TAU);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let (s, c) = a.sin_cos();
-                p.move_to(cx + c * 4.5, cy + s * 4.5)
-                    .line_to(cx + c * 6.0, cy + s * 6.0);
-            }
-        }
-        Icon::Moon => {
-            // Smooth geometric cubic-Bezier crescent moon (replaces jagged polygon).
-            let r = 5.0_f32;
-            let k = 0.552_284_7_f32 * r;
-            p.move_to(cx, cy - r)
-                .cubic_to(cx - k, cy - r, cx - r, cy - k, cx - r, cy)
-                .cubic_to(cx - r, cy + k, cx - k, cy + r, cx, cy + r)
-                .cubic_to(cx + k, cy + r, cx + r, cy + k, cx + r, cy)
-                .cubic_to(cx + 1.4, cy + 1.8, cx - 1.8, cy - 1.4, cx, cy - r)
-                .close();
         }
     }
     frame.stroke_path(&p, style, color, rect);

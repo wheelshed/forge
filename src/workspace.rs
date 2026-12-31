@@ -199,6 +199,18 @@ impl Workspace {
         }
     }
 
+    pub fn select_all_pane(&self, pane_id: PaneId) {
+        if let Some(pane) = self.panes.get(&pane_id) {
+            pane.select_all();
+        }
+    }
+
+    pub fn reset_pane(&self, pane_id: PaneId) {
+        if let Some(pane) = self.panes.get(&pane_id) {
+            pane.reset_terminal();
+        }
+    }
+
     pub fn focus_pane(&mut self, pane_id: PaneId) {
         if let Some(tab) = self.active_tab_mut()
             && tab.layout.order().contains(&pane_id)
@@ -244,7 +256,35 @@ impl Workspace {
         let Some(pane) = self.panes.get(&tab.active_pane) else {
             return ("shell".into(), "~".into());
         };
-        (pane.display_title().to_string(), pane.display_cwd())
+        pane.tab_title_parts()
+    }
+
+    /// Builds a single-pane workspace demo (matches real first-launch experience) for screenshots.
+    pub fn demo_single_pane_for_screenshot() -> Self {
+        let mut ws = Self::new();
+        let p1 = ws.alloc_pane_id();
+        let mut ansi = String::new();
+        for i in 1..=22 {
+            ansi.push_str(&format!(
+                "\x1b[38;5;242m[10:12:{i:02}]\x1b[0m \x1b[32mINFO\x1b[0m forge::pty: initialized pane session #{i}\r\n"
+            ));
+        }
+        ansi.push_str(concat!(
+            "\x1b[38;5;245m~/Projects/forge \x1b[38;5;75mmain\x1b[0m \x1b[38;5;114m❯\x1b[0m git status -sb\r\n",
+            "\x1b[32m## main...origin/main\x1b[0m\r\n",
+            " \x1b[32mM\x1b[0m src/app.rs\r\n",
+            " \x1b[32mM\x1b[0m src/render.rs\r\n\r\n",
+            "\x1b[38;5;245m~/Projects/forge \x1b[38;5;75mmain\x1b[0m \x1b[38;5;114m❯\x1b[0m "
+        ));
+        let pane = PtyPane::from_ansi_demo(p1, "zsh", "~/Projects/forge", 96, 30, ansi.as_bytes());
+        ws.panes.insert(p1, pane);
+        ws.tabs.push(Tab {
+            layout: Layout::Pane(p1),
+            active_pane: p1,
+            zoomed: None,
+        });
+        ws.active_tab = 0;
+        ws
     }
 
     /// Builds a realistic 3-pane split + multi-tab workspace for `--dump-screenshot`.
@@ -257,20 +297,27 @@ impl Workspace {
         let p4 = ws.alloc_pane_id();
         let p5 = ws.alloc_pane_id();
 
-        let pane1_ansi = concat!(
+        let mut pane1_ansi = String::new();
+        for i in 1..=18 {
+            pane1_ansi.push_str(&format!(
+                "\x1b[38;5;242m   Compiling\x1b[0m crate-{i:02} v0.1.0\r\n"
+            ));
+        }
+        pane1_ansi.push_str(concat!(
             "\x1b[38;5;245m~/Projects/forge \x1b[38;5;75mmain\x1b[0m \x1b[38;5;114m❯\x1b[0m git status -sb\r\n",
             "\x1b[32m## main...origin/main\x1b[0m\r\n",
             " \x1b[32mM\x1b[0m src/render.rs\r\n",
             " \x1b[32mM\x1b[0m src/x11/xim.rs\r\n",
             " \x1b[33m??\x1b[0m assets/fonts/JetBrainsMono-Regular.ttf\r\n\r\n",
             "\x1b[38;5;245m~/Projects/forge \x1b[38;5;75mmain\x1b[0m \x1b[38;5;114m❯\x1b[0m cargo test\r\n",
-            "   \x1b[1;32mCompiling\x1b[0m forge v0.1.0 (/Users/mancuoj/Projects/forge)\r\n",
+            "   \x1b[1;32mCompiling\x1b[0m forge v0.6.0 (/Users/mancuoj/Projects/forge)\r\n",
             "    \x1b[1;32mFinished\x1b[0m `test` profile [unoptimized] in 0.84s\r\n",
             "     \x1b[1;32mRunning\x1b[0m unittests src/main.rs\r\n\r\n",
-            "running 3 tests\r\n",
+            "running 6 tests\r\n",
             "test keys::tests::ctrl_codes_and_paste ... \x1b[32mok\x1b[0m\r\n",
+            "test keys::tests::mouse_sgr_and_x10_encoding ... \x1b[32mok\x1b[0m\r\n",
             "test panes::tests::split_remove_and_navigate ... \x1b[32mok\x1b[0m\r\n",
-            "test theme::tests::winc_tokens ... \x1b[32mok\x1b[0m\r\n\r\n",
+            "test theme::tests::theme_registry_defaults_to_winc ... \x1b[32mok\x1b[0m\r\n\r\n",
             "\x1b[1m中文输入测试\x1b[0m: 纯 CPU 渲染 · Fcitx 预编辑 · 零 GPU 依赖\r\n",
             "┌──────────────┬────────────┬──────────────┐\r\n",
             "│ 渲染后端     │ 最低 glibc │ 默认字体     │\r\n",
@@ -278,7 +325,7 @@ impl Workspace {
             "│ cpui-render  │ 2.28       │ JetBrains    │\r\n",
             "└──────────────┴────────────┴──────────────┘\r\n\r\n",
             "\x1b[38;5;245m~/Projects/forge \x1b[38;5;75mmain\x1b[0m \x1b[38;5;114m❯\x1b[0m "
-        );
+        ));
 
         let pane2_ansi = concat!(
             "\x1b[38;5;245m~/Projects/forge\x1b[0m \x1b[38;5;114m❯\x1b[0m cargo zigbuild -r\r\n",

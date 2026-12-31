@@ -20,14 +20,6 @@ impl ThemeMode {
             Self::Dark => true,
         }
     }
-
-    pub fn toggle_visual(self, system_dark: bool) -> Self {
-        if self.is_dark(system_dark) {
-            Self::Light
-        } else {
-            Self::Dark
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]

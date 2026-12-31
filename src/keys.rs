@@ -165,9 +165,101 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// Mouse button codes for terminal mouse reporting (aligned with ELYTerminal `src/term/mouse.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermMouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermMouseGesture {
+    Press,
+    Release,
+    Motion,
+}
+
+/// Encodes a mouse event for PTY programs that enabled xterm mouse tracking (modes 1000/1002/1003,
+/// with SGR 1006, UTF-8 1005, or X10 encoding).
+pub fn encode_mouse(
+    button: Option<TermMouseButton>,
+    gesture: TermMouseGesture,
+    cell: (usize, usize),
+    mods: ModifiersState,
+    mode: alacritty_terminal::term::TermMode,
+) -> Option<Vec<u8>> {
+    use alacritty_terminal::term::TermMode;
+
+    let wanted = if mode.contains(TermMode::MOUSE_MOTION) {
+        true
+    } else if mode.contains(TermMode::MOUSE_DRAG) {
+        gesture != TermMouseGesture::Motion || button.is_some()
+    } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+        gesture != TermMouseGesture::Motion
+    } else {
+        false
+    };
+    if !wanted {
+        return None;
+    }
+
+    let sgr = mode.contains(TermMode::SGR_MOUSE);
+    let mut code: u32 = match button {
+        None => 3,
+        Some(_) if gesture == TermMouseGesture::Release && !sgr => 3,
+        Some(TermMouseButton::Left) => 0,
+        Some(TermMouseButton::Middle) => 1,
+        Some(TermMouseButton::Right) => 2,
+        Some(TermMouseButton::WheelUp) => 64,
+        Some(TermMouseButton::WheelDown) => 65,
+    };
+    code += 4 * u32::from(mods.shift_key())
+        + 8 * u32::from(mods.alt_key())
+        + 16 * u32::from(mods.control_key());
+    if gesture == TermMouseGesture::Motion {
+        code += 32;
+    }
+
+    let col = cell.0 + 1;
+    let row = cell.1 + 1;
+    if sgr {
+        let end = if gesture == TermMouseGesture::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return Some(format!("\x1b[<{code};{col};{row}{end}").into_bytes());
+    }
+
+    let utf8 = mode.contains(TermMode::UTF8_MOUSE);
+    let limit = if utf8 { 0x7FF - 32 } else { 0xFF - 32 };
+    if col > limit || row > limit {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(8);
+    bytes.extend_from_slice(b"\x1b[M");
+    bytes.push((32 + code) as u8);
+    for v in [col, row] {
+        let encoded = 32 + v as u32;
+        if utf8 {
+            let mut buf = [0u8; 4];
+            if let Some(ch) = char::from_u32(encoded) {
+                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        } else {
+            bytes.push(encoded as u8);
+        }
+    }
+    Some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::term::TermMode;
 
     #[test]
     fn ctrl_codes_and_paste() {
@@ -177,5 +269,61 @@ mod tests {
         assert_eq!(ctrl_byte('['), Some(0x1b));
         assert_eq!(encode_paste("a\nb", false), b"a\rb");
         assert_eq!(encode_paste("a\x1bb", true), b"\x1b[200~ab\x1b[201~");
+    }
+
+    #[test]
+    fn mouse_sgr_and_x10_encoding() {
+        let sgr = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        assert_eq!(
+            encode_mouse(
+                Some(TermMouseButton::Left),
+                TermMouseGesture::Press,
+                (4, 2),
+                ModifiersState::empty(),
+                sgr,
+            ),
+            Some(b"\x1b[<0;5;3M".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(
+                Some(TermMouseButton::Left),
+                TermMouseGesture::Release,
+                (4, 2),
+                ModifiersState::empty(),
+                sgr,
+            ),
+            Some(b"\x1b[<0;5;3m".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(
+                Some(TermMouseButton::WheelUp),
+                TermMouseGesture::Press,
+                (0, 0),
+                ModifiersState::CONTROL,
+                sgr,
+            ),
+            Some(b"\x1b[<80;1;1M".to_vec())
+        );
+        let x10 = TermMode::MOUSE_REPORT_CLICK;
+        assert_eq!(
+            encode_mouse(
+                Some(TermMouseButton::Left),
+                TermMouseGesture::Press,
+                (0, 0),
+                ModifiersState::empty(),
+                x10,
+            ),
+            Some(b"\x1b[M !!".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(
+                None,
+                TermMouseGesture::Motion,
+                (1, 1),
+                ModifiersState::empty(),
+                x10,
+            ),
+            None
+        );
     }
 }

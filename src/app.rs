@@ -15,17 +15,19 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Icon as WindowIcon, Window, WindowAttributes, WindowId};
+use winit::window::{
+    CursorIcon, Icon as WindowIcon, ResizeDirection, Window, WindowAttributes, WindowId,
+};
 
 use crate::config::{Config, UpdateMode};
 use crate::fonts::build_font_set;
 use crate::install::detect_install_kind;
-use crate::keys::{encode_key, encode_paste};
-use crate::panes::{Axis, DividerHit, PaneId, Toward};
+use crate::keys::{TermMouseButton, TermMouseGesture, encode_key, encode_mouse, encode_paste};
+use crate::panes::{Axis, DividerHit, DividerKey, PaneId, Toward};
 use crate::pty::{SpawnGrid, UserEvent};
 use crate::render::{
-    ContextMenu, ContextMenuKind, HitAction, HitMap, OUTER_GAP, RenderState, SettingsPage,
-    draw_window, grid_dimensions, share_from_pointer,
+    ContextMenu, ContextMenuKind, HitAction, HitMap, OUTER_GAP, RenderState, ScrollbarHit,
+    SettingsPage, draw_window, grid_dimensions, share_from_pointer,
 };
 use crate::updater::{UpdateState, Updater};
 use crate::workspace::{Workspace, default_cwd};
@@ -75,8 +77,15 @@ struct ForgeApp {
     modifiers: ModifiersState,
     hover_pos: Option<(f32, f32)>,
     dragging_divider: Option<DividerHit>,
+    dragging_sidebar: bool,
+    dragging_scrollbar: Option<ScrollbarHit>,
+    mouse_report_pane: Option<(PaneId, Rect, TermMouseButton)>,
+    last_mouse_cell: Option<(usize, usize)>,
     selecting_pane: Option<(PaneId, Rect)>,
     last_click: Option<(Instant, (f32, f32), u8)>,
+    last_titlebar_click: Option<(Instant, (f32, f32))>,
+    last_divider_click: Option<(Instant, DividerKey)>,
+    last_sidebar_edge_click: Option<Instant>,
     preedit: String,
     preedit_caret: usize,
     settings_open: bool,
@@ -110,8 +119,15 @@ impl ForgeApp {
             modifiers: ModifiersState::empty(),
             hover_pos: None,
             dragging_divider: None,
+            dragging_sidebar: false,
+            dragging_scrollbar: None,
+            mouse_report_pane: None,
+            last_mouse_cell: None,
             selecting_pane: None,
             last_click: None,
+            last_titlebar_click: None,
+            last_divider_click: None,
+            last_sidebar_edge_click: None,
             preedit: String::new(),
             preedit_caret: 0,
             settings_open: false,
@@ -353,9 +369,128 @@ impl ForgeApp {
         self.request_redraw();
     }
 
+    fn window_maximized(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.is_maximized())
+    }
+
+    fn persist_window_state(&mut self) {
+        if let Some(w) = &self.window {
+            let maximized = w.is_maximized();
+            self.config.window_maximized = maximized;
+            if !maximized {
+                let scale = w.scale_factor() as f32;
+                let size = w.inner_size();
+                let lw = (size.width as f32 / scale).round();
+                let lh = (size.height as f32 / scale).round();
+                if lw >= 480.0 && lh >= 320.0 {
+                    self.config.window_width = lw;
+                    self.config.window_height = lh;
+                }
+            }
+            let _ = self.config.save();
+        }
+    }
+
+    fn scroll_pane_from_scrollbar(&self, sb: ScrollbarHit, y: f32) {
+        let travel = (sb.track.h - sb.thumb_h).max(1.0);
+        let top = (y - sb.track.y - sb.thumb_h * 0.5).clamp(0.0, travel);
+        let ratio = top / travel;
+        let target_offset = ((1.0 - ratio) * sb.history as f32).round() as usize;
+        if let Some(pane) = self.workspace.panes.get(&sb.pane_id) {
+            pane.set_scroll_offset(target_offset);
+        }
+    }
+
+    fn send_mouse_to_pane(
+        &self,
+        pane_id: PaneId,
+        grid: Rect,
+        x: f32,
+        y: f32,
+        button: Option<TermMouseButton>,
+        gesture: TermMouseGesture,
+    ) -> bool {
+        if self.modifiers.shift_key() {
+            return false;
+        }
+        let Some(pane) = self.workspace.panes.get(&pane_id) else {
+            return false;
+        };
+        let mode = pane.mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) {
+            return false;
+        }
+        let (col, row, _) = self.pointer_to_cell(grid, x, y);
+        let col = col.min(pane.cols.saturating_sub(1));
+        let row = row.min(pane.rows.saturating_sub(1));
+        if let Some(bytes) = encode_mouse(button, gesture, (col, row), self.modifiers, mode) {
+            pane.write_bytes(bytes);
+            return true;
+        }
+        false
+    }
+
+    fn edge_resize_direction(&self, x: f32, y: f32) -> Option<ResizeDirection> {
+        if self.settings_open || self.context_menu.is_some() || self.window_maximized() {
+            return None;
+        }
+        let window = self.window.as_ref()?;
+        let scale = window.scale_factor() as f32;
+        let size = window.inner_size();
+        let w = size.width as f32 / scale;
+        let h = size.height as f32 / scale;
+        let edge = 5.0;
+        let corner = 12.0;
+
+        let on_left = x < edge;
+        let on_right = x > w - edge;
+        let on_top = y < edge;
+        let on_bottom = y > h - edge;
+
+        if !(on_left || on_right || on_top || on_bottom) {
+            return None;
+        }
+
+        let near_left = x < corner;
+        let near_right = x > w - corner;
+        let near_top = y < corner;
+        let near_bottom = y > h - corner;
+
+        Some(match (near_left, near_right, near_top, near_bottom) {
+            (true, _, true, _) => ResizeDirection::NorthWest,
+            (_, true, true, _) => ResizeDirection::NorthEast,
+            (true, _, _, true) => ResizeDirection::SouthWest,
+            (_, true, _, true) => ResizeDirection::SouthEast,
+            _ if on_top => ResizeDirection::North,
+            _ if on_bottom => ResizeDirection::South,
+            _ if on_left => ResizeDirection::West,
+            _ => ResizeDirection::East,
+        })
+    }
+
     fn handle_action(&mut self, action: HitAction, event_loop: &ActiveEventLoop) {
         self.context_menu = None;
         match action {
+            HitAction::TitlebarDrag(_) => {}
+            HitAction::WindowMinimize => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(true);
+                }
+            }
+            HitAction::WindowToggleMaximize => {
+                if let Some(w) = &self.window {
+                    let next = !w.is_maximized();
+                    w.set_maximized(next);
+                    self.config.window_maximized = next;
+                    let _ = self.config.save();
+                }
+                self.need_resize_sync = true;
+                self.request_redraw();
+            }
+            HitAction::WindowClose => {
+                self.persist_window_state();
+                event_loop.exit();
+            }
             HitAction::ToggleSidebar => {
                 self.config.sidebar_visible = !self.config.sidebar_visible;
                 let _ = self.config.save();
@@ -371,6 +506,7 @@ impl ForgeApp {
             }
             HitAction::CloseTab(idx) => {
                 if self.workspace.close_tab(idx) {
+                    self.persist_window_state();
                     event_loop.exit();
                     return;
                 }
@@ -384,10 +520,6 @@ impl ForgeApp {
             HitAction::MoveTabDown(idx) => {
                 self.workspace.move_tab(idx, 1);
                 self.request_redraw();
-            }
-            HitAction::ToggleTheme => {
-                let next = self.config.theme.toggle_visual(self.system_dark);
-                self.set_appearance(next);
             }
             HitAction::ToggleSettings => {
                 self.settings_open = !self.settings_open;
@@ -410,6 +542,7 @@ impl ForgeApp {
             }
             HitAction::PaneClose(id) => {
                 if self.workspace.close_pane(id) {
+                    self.persist_window_state();
                     event_loop.exit();
                     return;
                 }
@@ -425,8 +558,18 @@ impl ForgeApp {
                 self.workspace.focus_pane(id);
                 self.paste_clipboard();
             }
+            HitAction::PaneSelectAll(id) => {
+                self.workspace.focus_pane(id);
+                self.workspace.select_all_pane(id);
+                self.request_redraw();
+            }
             HitAction::PaneClear(id) => {
                 self.workspace.clear_pane(id);
+                self.request_redraw();
+            }
+            HitAction::PaneReset(id) => {
+                self.workspace.reset_pane(id);
+                self.reset_blink();
                 self.request_redraw();
             }
             HitAction::ContextDismiss => {
@@ -544,6 +687,7 @@ impl ForgeApp {
                         self.request_redraw();
                     }
                     UpdateState::ReadyToRestart(_) => {
+                        self.persist_window_state();
                         crate::updater::request_relaunch();
                         event_loop.exit();
                     }
@@ -713,6 +857,12 @@ impl ForgeApp {
                         self.paste_clipboard();
                         return true;
                     }
+                    "k" => {
+                        if let Some(id) = self.workspace.active_pane_id() {
+                            self.handle_action(HitAction::PaneClear(id), event_loop);
+                        }
+                        return true;
+                    }
                     _ => {}
                 }
             }
@@ -797,6 +947,7 @@ impl ForgeApp {
             self.sync_pane_sizes();
         }
         let theme = self.active_theme();
+        let window_maximized = self.window_maximized();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -818,6 +969,9 @@ impl ForgeApp {
             font_list_scroll: self.font_list_scroll,
             context_menu: self.context_menu.as_ref(),
             window_focused: self.window_focused,
+            window_maximized,
+            dragging_scrollbar: self.dragging_scrollbar.map(|s| s.pane_id),
+            dragging_sidebar: self.dragging_sidebar,
         };
         let mut hits = HitMap::default();
         renderer.draw(|frame| {
@@ -846,8 +1000,13 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         #[allow(unused_mut)]
         let mut attrs = WindowAttributes::default()
             .with_title("Forge")
+            .with_decorations(false)
             .with_window_icon(load_window_icon())
-            .with_inner_size(LogicalSize::new(1120.0, 740.0))
+            .with_inner_size(LogicalSize::new(
+                f64::from(self.config.window_width),
+                f64::from(self.config.window_height),
+            ))
+            .with_maximized(self.config.window_maximized)
             .with_min_inner_size(LogicalSize::new(480.0, 320.0));
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -905,6 +1064,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             }
             UserEvent::PtyExit(pane_id) => {
                 if self.workspace.close_pane(pane_id) {
+                    self.persist_window_state();
                     event_loop.exit();
                     return;
                 }
@@ -1003,10 +1163,24 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         event: WindowEvent,
     ) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_size) => {
+            WindowEvent::CloseRequested => {
+                self.persist_window_state();
+                event_loop.exit();
+            }
+            WindowEvent::Resized(size) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize();
+                }
+                if let Some(w) = &self.window
+                    && !w.is_maximized()
+                {
+                    let scale = w.scale_factor() as f32;
+                    let lw = (size.width as f32 / scale).round();
+                    let lh = (size.height as f32 / scale).round();
+                    if lw >= 480.0 && lh >= 320.0 {
+                        self.config.window_width = lw;
+                        self.config.window_height = lh;
+                    }
                 }
                 self.need_resize_sync = true;
                 self.request_redraw();
@@ -1076,6 +1250,19 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 let y = position.y as f32 / scale;
                 self.hover_pos = Some((x, y));
 
+                if self.dragging_sidebar {
+                    self.config.sidebar_width = x.round().clamp(150.0, 360.0);
+                    self.need_resize_sync = true;
+                    self.request_redraw();
+                    return;
+                }
+
+                if let Some(sb) = self.dragging_scrollbar {
+                    self.scroll_pane_from_scrollbar(sb, y);
+                    self.request_redraw();
+                    return;
+                }
+
                 if let Some(div) = self.dragging_divider {
                     let share = share_from_pointer(div, x, y);
                     self.workspace.resize_divider(div.key, share);
@@ -1084,7 +1271,32 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     return;
                 }
 
+                if let Some((pane_id, grid, btn)) = self.mouse_report_pane {
+                    let (col, row, _) = self.pointer_to_cell(grid, x, y);
+                    if self.last_mouse_cell != Some((col, row)) {
+                        self.last_mouse_cell = Some((col, row));
+                        self.send_mouse_to_pane(
+                            pane_id,
+                            grid,
+                            x,
+                            y,
+                            Some(btn),
+                            TermMouseGesture::Motion,
+                        );
+                    }
+                    return;
+                }
+
                 if let Some((pane_id, grid)) = self.selecting_pane {
+                    if y < grid.y {
+                        if let Some(pane) = self.workspace.panes.get(&pane_id) {
+                            pane.scroll_lines(1);
+                        }
+                    } else if y > grid.y + grid.h
+                        && let Some(pane) = self.workspace.panes.get(&pane_id)
+                    {
+                        pane.scroll_lines(-1);
+                    }
                     let (col, row, side) = self.pointer_to_cell(grid, x, y);
                     if let Some(pane) = self.workspace.panes.get(&pane_id) {
                         pane.update_selection(col, row, side);
@@ -1093,18 +1305,82 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     return;
                 }
 
+                if !self.settings_open
+                    && self.context_menu.is_none()
+                    && let Some((pane_id, grid)) = self.hits.pane_grid_at(x, y)
+                    && x >= grid.x
+                    && x <= grid.x + grid.w
+                    && y >= grid.y
+                    && y <= grid.y + grid.h
+                    && let Some(pane) = self.workspace.panes.get(&pane_id)
+                    && pane.mode().contains(TermMode::MOUSE_MOTION)
+                    && !self.modifiers.shift_key()
+                {
+                    let (col, row, _) = self.pointer_to_cell(grid, x, y);
+                    if self.last_mouse_cell != Some((col, row)) {
+                        self.last_mouse_cell = Some((col, row));
+                        self.send_mouse_to_pane(
+                            pane_id,
+                            grid,
+                            x,
+                            y,
+                            None,
+                            TermMouseGesture::Motion,
+                        );
+                    }
+                }
+
+                let resize_dir = self.edge_resize_direction(x, y);
                 if let Some(w) = &self.window {
-                    let icon = if !self.settings_open {
-                        if let Some(div) = self.hits.hit_divider(x, y) {
+                    let icon = if let Some(dir) = resize_dir {
+                        match dir {
+                            ResizeDirection::North => CursorIcon::NResize,
+                            ResizeDirection::South => CursorIcon::SResize,
+                            ResizeDirection::East => CursorIcon::EResize,
+                            ResizeDirection::West => CursorIcon::WResize,
+                            ResizeDirection::NorthEast => CursorIcon::NeResize,
+                            ResizeDirection::NorthWest => CursorIcon::NwResize,
+                            ResizeDirection::SouthEast => CursorIcon::SeResize,
+                            ResizeDirection::SouthWest => CursorIcon::SwResize,
+                        }
+                    } else if !self.settings_open {
+                        if self.hits.hit_sidebar_resize(x, y) {
+                            CursorIcon::ColResize
+                        } else if self.hits.hit_scrollbar(x, y).is_some() {
+                            CursorIcon::Default
+                        } else if let Some(div) = self.hits.hit_divider(x, y) {
                             match div.axis {
                                 Axis::Horizontal => CursorIcon::ColResize,
                                 Axis::Vertical => CursorIcon::RowResize,
                             }
-                        } else if self.hits.pane_grid_at(x, y).is_some_and(|(_, g)| {
-                            x >= g.x && x <= g.x + g.w && y >= g.y && y <= g.y + g.h
-                        }) {
-                            CursorIcon::Text
-                        } else if self.hits.hit_action(x, y).is_some() {
+                        } else if let Some((pane_id, g)) = self.hits.pane_grid_at(x, y)
+                            && x >= g.x
+                            && x <= g.x + g.w
+                            && y >= g.y
+                            && y <= g.y + g.h
+                        {
+                            let mouse_tracked = !self.modifiers.shift_key()
+                                && self
+                                    .workspace
+                                    .panes
+                                    .get(&pane_id)
+                                    .is_some_and(|p| p.mode().intersects(TermMode::MOUSE_MODE));
+                            if mouse_tracked {
+                                CursorIcon::Default
+                            } else {
+                                CursorIcon::Text
+                            }
+                        } else if matches!(
+                            self.hits.hit_action(x, y),
+                            Some(action)
+                                if !matches!(
+                                    action,
+                                    HitAction::TitlebarDrag(_)
+                                        | HitAction::SettingsNoop
+                                        | HitAction::ContextDismiss
+                                        | HitAction::PaneBody(_)
+                                )
+                        ) {
                             CursorIcon::Pointer
                         } else {
                             CursorIcon::Default
@@ -1124,22 +1400,128 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 let Some((x, y)) = self.hover_pos else {
                     return;
                 };
+                if state == ElementState::Released
+                    && let Some((pane_id, grid, btn)) = self.mouse_report_pane.take()
+                {
+                    self.last_mouse_cell = None;
+                    self.send_mouse_to_pane(
+                        pane_id,
+                        grid,
+                        x,
+                        y,
+                        Some(btn),
+                        TermMouseGesture::Release,
+                    );
+                    return;
+                }
                 if button == MouseButton::Left {
                     match state {
                         ElementState::Pressed => {
+                            if let Some(dir) = self.edge_resize_direction(x, y) {
+                                if let Some(w) = &self.window {
+                                    let _ = w.drag_resize_window(dir);
+                                }
+                                return;
+                            }
+                            if !self.settings_open
+                                && self.context_menu.is_none()
+                                && self.hits.hit_sidebar_resize(x, y)
+                            {
+                                let now = Instant::now();
+                                if self
+                                    .last_sidebar_edge_click
+                                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(380))
+                                {
+                                    self.last_sidebar_edge_click = None;
+                                    self.config.sidebar_width = Config::default().sidebar_width;
+                                    let _ = self.config.save();
+                                    self.need_resize_sync = true;
+                                    self.request_redraw();
+                                } else {
+                                    self.last_sidebar_edge_click = Some(now);
+                                    self.dragging_sidebar = true;
+                                }
+                                return;
+                            }
+                            if !self.settings_open
+                                && self.context_menu.is_none()
+                                && let Some(sb) = self.hits.hit_scrollbar(x, y)
+                            {
+                                self.workspace.focus_pane(sb.pane_id);
+                                self.scroll_pane_from_scrollbar(sb, y);
+                                self.dragging_scrollbar = Some(sb);
+                                self.request_redraw();
+                                return;
+                            }
                             if !self.settings_open
                                 && self.context_menu.is_none()
                                 && let Some(div) = self.hits.hit_divider(x, y)
                             {
-                                self.dragging_divider = Some(div);
+                                let now = Instant::now();
+                                if self.last_divider_click.is_some_and(|(t, k)| {
+                                    k == div.key
+                                        && now.duration_since(t) < Duration::from_millis(380)
+                                }) {
+                                    self.last_divider_click = None;
+                                    self.workspace.resize_divider(div.key, 0.5);
+                                    self.need_resize_sync = true;
+                                    self.request_redraw();
+                                } else {
+                                    self.last_divider_click = Some((now, div.key));
+                                    self.dragging_divider = Some(div);
+                                }
                                 return;
                             }
                             if let Some(action) = self.hits.hit_action(x, y) {
+                                if let HitAction::TitlebarDrag(pane_id) = action {
+                                    self.context_menu = None;
+                                    if let Some(id) = pane_id {
+                                        self.workspace.focus_pane(id);
+                                        self.reset_blink();
+                                        self.request_redraw();
+                                    }
+                                    let now = Instant::now();
+                                    let is_double = self.last_titlebar_click.is_some_and(
+                                        |(t, (lx, ly))| {
+                                            now.duration_since(t) < Duration::from_millis(380)
+                                                && (lx - x).hypot(ly - y) < 6.0
+                                        },
+                                    );
+                                    if is_double {
+                                        self.last_titlebar_click = None;
+                                        self.handle_action(
+                                            HitAction::WindowToggleMaximize,
+                                            event_loop,
+                                        );
+                                    } else {
+                                        self.last_titlebar_click = Some((now, (x, y)));
+                                        if let Some(w) = &self.window {
+                                            let _ = w.drag_window();
+                                        }
+                                    }
+                                    return;
+                                }
                                 if let HitAction::PaneBody(pane_id) = action {
                                     self.workspace.focus_pane(pane_id);
                                     if let Some((_, grid)) = self.hits.pane_grid_at(x, y)
                                         && y >= grid.y
                                     {
+                                        if self.send_mouse_to_pane(
+                                            pane_id,
+                                            grid,
+                                            x,
+                                            y,
+                                            Some(TermMouseButton::Left),
+                                            TermMouseGesture::Press,
+                                        ) {
+                                            let (col, row, _) = self.pointer_to_cell(grid, x, y);
+                                            self.mouse_report_pane =
+                                                Some((pane_id, grid, TermMouseButton::Left));
+                                            self.last_mouse_cell = Some((col, row));
+                                            self.reset_blink();
+                                            self.request_redraw();
+                                            return;
+                                        }
                                         let now = Instant::now();
                                         let clicks = match self.last_click {
                                             Some((t, (lx, ly), n))
@@ -1171,6 +1553,14 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             }
                         }
                         ElementState::Released => {
+                            if self.dragging_sidebar {
+                                self.dragging_sidebar = false;
+                                let _ = self.config.save();
+                                self.request_redraw();
+                            }
+                            if self.dragging_scrollbar.take().is_some() {
+                                self.request_redraw();
+                            }
                             if self.selecting_pane.is_some() && self.config.copy_on_select {
                                 self.copy_selection();
                             }
@@ -1189,8 +1579,25 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                             kind: ContextMenuKind::Tab(tab_idx),
                         });
                         self.request_redraw();
-                    } else if let Some((pane_id, _)) = self.hits.pane_grid_at(x, y) {
+                    } else if let Some((pane_id, grid)) = self.hits.pane_grid_at(x, y) {
                         self.workspace.focus_pane(pane_id);
+                        if y >= grid.y
+                            && self.send_mouse_to_pane(
+                                pane_id,
+                                grid,
+                                x,
+                                y,
+                                Some(TermMouseButton::Right),
+                                TermMouseGesture::Press,
+                            )
+                        {
+                            let (col, row, _) = self.pointer_to_cell(grid, x, y);
+                            self.mouse_report_pane =
+                                Some((pane_id, grid, TermMouseButton::Right));
+                            self.last_mouse_cell = Some((col, row));
+                            self.request_redraw();
+                            return;
+                        }
                         self.context_menu = Some(ContextMenu {
                             x,
                             y,
@@ -1202,6 +1609,29 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     }
                 } else if button == MouseButton::Middle && state == ElementState::Pressed {
                     self.context_menu = None;
+                    if !self.settings_open
+                        && let Some(tab_idx) = self.hits.tab_at(x, y)
+                    {
+                        self.handle_action(HitAction::CloseTab(tab_idx), event_loop);
+                        return;
+                    }
+                    if !self.settings_open
+                        && let Some((pane_id, grid)) = self.hits.pane_grid_at(x, y)
+                        && y >= grid.y
+                        && self.send_mouse_to_pane(
+                            pane_id,
+                            grid,
+                            x,
+                            y,
+                            Some(TermMouseButton::Middle),
+                            TermMouseGesture::Press,
+                        )
+                    {
+                        let (col, row, _) = self.pointer_to_cell(grid, x, y);
+                        self.mouse_report_pane = Some((pane_id, grid, TermMouseButton::Middle));
+                        self.last_mouse_cell = Some((col, row));
+                        return;
+                    }
                     self.paste_clipboard();
                 }
             }
@@ -1230,6 +1660,19 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 if self.context_menu.is_some() {
                     return;
                 }
+                // Ctrl+Wheel (or Cmd+Wheel on macOS) zooms terminal font size (aligned with ELYTerminal).
+                if (self.modifiers.control_key() || self.modifiers.super_key())
+                    && !self.modifiers.alt_key()
+                {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                    };
+                    if dy.abs() > 0.01 {
+                        self.adjust_font_size(if dy > 0.0 { 1.0 } else { -1.0 });
+                    }
+                    return;
+                }
                 if crate::render::rect_contains(self.hits.tabs.area, x, y) {
                     let (dx, dy) = match delta {
                         MouseScrollDelta::LineDelta(dx, dy) => (dx, dy),
@@ -1254,9 +1697,43 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 if lines == 0 {
                     return;
                 }
-                if let Some((id, _)) = self.hits.pane_grid_at(x, y)
+                if let Some((id, grid)) = self.hits.pane_grid_at(x, y)
                     && let Some(pane) = self.workspace.panes.get(&id)
                 {
+                    let mode = pane.mode();
+                    let steps = lines.unsigned_abs().min(10);
+                    if !self.modifiers.shift_key() && mode.intersects(TermMode::MOUSE_MODE) {
+                        let btn = if lines > 0 {
+                            TermMouseButton::WheelUp
+                        } else {
+                            TermMouseButton::WheelDown
+                        };
+                        for _ in 0..steps {
+                            self.send_mouse_to_pane(
+                                id,
+                                grid,
+                                x,
+                                y,
+                                Some(btn),
+                                TermMouseGesture::Press,
+                            );
+                        }
+                        return;
+                    }
+                    if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+                        let seq = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+                            (true, true) => b"\x1bOA",
+                            (true, false) => b"\x1b[A",
+                            (false, true) => b"\x1bOB",
+                            (false, false) => b"\x1b[B",
+                        };
+                        let mut bytes = Vec::with_capacity(steps as usize * 3);
+                        for _ in 0..steps {
+                            bytes.extend_from_slice(seq);
+                        }
+                        pane.write_bytes(bytes);
+                        return;
+                    }
                     pane.scroll_lines(lines);
                     self.request_redraw();
                 }

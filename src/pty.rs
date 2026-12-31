@@ -231,14 +231,6 @@ impl PtyPane {
         }
     }
 
-    pub fn display_title(&self) -> &str {
-        if self.title.is_empty() {
-            &self.default_title
-        } else {
-            &self.title
-        }
-    }
-
     pub fn display_cwd(&self) -> String {
         if let Some(home) = dirs::home_dir()
             && let Ok(rel) = self.cwd.strip_prefix(&home)
@@ -249,6 +241,39 @@ impl PtyPane {
             return format!("~/{}", rel.display());
         }
         self.cwd.display().to_string()
+    }
+
+    /// Pane header title parts (`main`, `detail`), matching `nex/src/workspace/titles.ts`:
+    /// avoids repeating `cwd` when the program's OSC title already includes a path.
+    pub fn pane_title_parts(&self) -> (String, String) {
+        let cwd = self.display_cwd();
+        let t = self.title.trim();
+        if !t.is_empty() && t != self.default_title {
+            let has_path = t.contains('/') || t.contains('~');
+            let detail = if !has_path && !cwd.is_empty() {
+                cwd
+            } else {
+                String::new()
+            };
+            return (t.to_string(), detail);
+        }
+        (self.default_title.clone(), cwd)
+    }
+
+    /// Sidebar/toolbar tab title parts (`main`, `detail`), matching `nex/src/workspace/titles.ts`:
+    /// at an idle shell prompt, leads with the folder basename (`forge` + `~/Projects/`) so
+    /// multiple shells are immediately distinguishable instead of all reading `zsh`.
+    pub fn tab_title_parts(&self) -> (String, String) {
+        let t = self.title.trim();
+        let at_shell_prompt =
+            is_shell_name(&self.default_title) && (t.is_empty() || t == self.default_title);
+        if at_shell_prompt {
+            let cwd = self.display_cwd();
+            if !cwd.is_empty() {
+                return folder_title_parts(&cwd);
+            }
+        }
+        self.pane_title_parts()
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) {
@@ -290,10 +315,75 @@ impl PtyPane {
         self.term.lock().scroll_display(Scroll::Bottom);
     }
 
+    /// Returns `(history_size, screen_lines, display_offset)` for the scrollbar.
+    pub fn scroll_span(&self) -> (usize, usize, usize) {
+        let term = self.term.lock();
+        (
+            term.grid().history_size(),
+            term.screen_lines(),
+            term.grid().display_offset(),
+        )
+    }
+
+    /// Jumps display scrollback to `target_offset` lines above the bottom (0 = bottom).
+    pub fn set_scroll_offset(&self, target_offset: usize) {
+        let mut term = self.term.lock();
+        let history = term.grid().history_size();
+        let clamped = target_offset.min(history);
+        let current = term.grid().display_offset();
+        let delta = clamped as i32 - current as i32;
+        if delta != 0 {
+            term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    /// Drops scrollback history and rows above the active cursor line, keeping the current prompt
+    /// at the top of the screen (aligned with ELYTerminal `src/term/clear.rs`).
     pub fn clear_screen(&self) {
         let mut term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let cursor_line = term.grid().cursor.point.line.0.max(0) as usize;
+        let screen_lines = term.screen_lines();
+        let kept: Vec<_> = (cursor_line..screen_lines)
+            .map(|line| term.grid()[Line(line as i32)].clone())
+            .collect();
         term.clear_screen(ClearMode::All);
         term.clear_screen(ClearMode::Saved);
+        let grid = term.grid_mut();
+        for (i, row) in kept.into_iter().enumerate() {
+            grid[Line(i as i32)] = row;
+        }
+        grid.cursor.point.line = Line(0);
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+    }
+
+    /// Selects the entire scrollback + visible grid (matching `nex` / `ELYTerminal` Select All).
+    pub fn select_all(&self) {
+        let mut term = self.term.lock();
+        let top = -(term.grid().history_size() as i32);
+        let bottom = term.screen_lines().saturating_sub(1) as i32;
+        let max_col = term.columns().saturating_sub(1);
+        let mut sel = Selection::new(
+            SelectionType::Simple,
+            Point::new(Line(top), Column(0)),
+            Side::Left,
+        );
+        sel.update(Point::new(Line(bottom), Column(max_col)), Side::Right);
+        term.selection = Some(sel);
+    }
+
+    /// Sends RIS (`ESC c`) to reset terminal modes and state.
+    pub fn reset_terminal(&self) {
+        self.clear_selection();
+        self.scroll_to_bottom();
+        if self.notifier.is_some() {
+            self.write_bytes(b"\x1bc".to_vec());
+        } else {
+            self.term.lock().reset_state();
+        }
     }
 
     pub fn mode(&self) -> TermMode {
@@ -383,4 +473,70 @@ fn pty_child_pid(pty: &tty::Pty) -> Option<u32> {
 #[cfg(not(unix))]
 fn pty_child_pid(_pty: &tty::Pty) -> Option<u32> {
     None
+}
+
+fn is_shell_name(name: &str) -> bool {
+    let clean = name.trim().trim_start_matches('-');
+    matches!(
+        clean.to_ascii_lowercase().as_str(),
+        "zsh" | "bash" | "fish" | "nu" | "sh" | "dash" | "ksh" | "tcsh" | "csh"
+    )
+}
+
+fn folder_title_parts(path: &str) -> (String, String) {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return ("/".to_string(), String::new());
+    }
+    if trimmed == "~" {
+        return ("~".to_string(), String::new());
+    }
+    if let Some((parent, base)) = trimmed.rsplit_once('/') {
+        let parent_display = if parent.is_empty() {
+            "/".to_string()
+        } else {
+            format!("{parent}/")
+        };
+        return (base.to_string(), parent_display);
+    }
+    (trimmed.to_string(), String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_title_splits_basename_and_parent() {
+        assert_eq!(
+            folder_title_parts("~/Projects/forge"),
+            ("forge".to_string(), "~/Projects/".to_string())
+        );
+        assert_eq!(folder_title_parts("~"), ("~".to_string(), String::new()));
+        assert_eq!(folder_title_parts("/"), ("/".to_string(), String::new()));
+        assert_eq!(
+            folder_title_parts("/var/log"),
+            ("log".to_string(), "/var/".to_string())
+        );
+    }
+
+    #[test]
+    fn clear_screen_drops_history_and_keeps_cursor_row() {
+        let mut ansi = String::new();
+        for i in 1..=20 {
+            ansi.push_str(&format!("line-{i}\r\n"));
+        }
+        ansi.push_str("prompt> ");
+        let pane = PtyPane::from_ansi_demo(1, "zsh", "~/Projects/forge", 40, 8, ansi.as_bytes());
+        assert!(pane.scroll_span().0 > 0);
+        pane.clear_screen();
+        let (history, _, offset) = pane.scroll_span();
+        assert_eq!(history, 0);
+        assert_eq!(offset, 0);
+        let term = pane.term.lock();
+        assert_eq!(term.grid().cursor.point.line, Line(0));
+        assert_eq!(term.grid().cursor.point.column, Column(8));
+        let first_row: String = (0..8).map(|c| term.grid()[Line(0)][Column(c)].c).collect();
+        assert_eq!(first_row, "prompt> ");
+    }
 }
