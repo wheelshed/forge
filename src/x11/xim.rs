@@ -1,16 +1,18 @@
-//! X Input Method client for X11 windows, adapted directly from `cpui 0.4.3` (`platform/linux/xim.rs`).
+//! X Input Method client for X11 windows, adapted from `cpui 0.5.0` (`platform/linux/xim.rs`).
 //!
 //! Directly negotiates XIM `PreeditCallbacks` and sends `XNSpotLocation` over X11 so Fcitx4/5 and
 //! IBus Chinese input work reliably with inline preedit, cursor-following candidate windows,
-//! Shift/Ctrl+Space toggling (via KeyPress + KeyRelease forwarding), synchronous key consumption,
-//! and panic-free `COMPOUND_TEXT` decoding even on older `libX11` (`el8` / `glibc 2.28`).
+//! Shift/Ctrl+Space toggling (via KeyPress + KeyRelease forwarding), non-blocking asynchronous key
+//! forwarding with hung-IME liveness probing/fallback, and panic-free `COMPOUND_TEXT` decoding
+//! even on older `libX11` (`el8` / `glibc 2.28`).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
-use winit::event::Ime;
+use winit::event::{ElementState, KeyEvent};
+use winit::keyboard::ModifiersState;
 use winit::window::Window as WinitWindow;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -27,12 +29,25 @@ use zed_xim::{
 
 type XimClient = X11rbClient<RustConnection>;
 
-const KEY_TIMEOUT: Duration = Duration::from_millis(200);
+/// Text changes and unconsumed keys returned asynchronously by the XIM server.
+pub enum TextEvent {
+    Commit(String),
+    Preedit(String, Option<(usize, usize)>),
+    Returned(KeyEvent, ModifiersState),
+}
+
 const OPEN_TIMEOUT: Duration = Duration::from_millis(1000);
 const IC_TIMEOUT: Duration = Duration::from_millis(500);
 const RAW_KEY_TIMEOUT: Duration = Duration::from_millis(50);
+const PENDING_KEY_TTL: Duration = Duration::from_secs(5);
+const PROBE_AFTER: Duration = Duration::from_secs(1);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const PROMPT_REPLY: Duration = Duration::from_millis(200);
+const FAST_POLL: Duration = Duration::from_millis(2);
 const RETRY: Duration = Duration::from_secs(5);
-pub const POLL: Duration = Duration::from_millis(50);
+const POLL: Duration = Duration::from_millis(50);
+const IDLE_POLL: Duration = Duration::from_millis(250);
+const IDLE_AFTER: Duration = Duration::from_secs(10);
 
 static XIM: OnceLock<Mutex<State>> = OnceLock::new();
 
@@ -48,8 +63,9 @@ fn lock() -> MutexGuard<'static, State> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Enables or disables the input method for an X11 window at `cursor_rect` in logical pixels.
-/// Returns `true` when this XIM client owns the window's input; `false` falls back to `winit`.
+/// Enables or disables the input method for an X11 window at `area` (cursor cell) in logical
+/// pixels. Returns `true` when this XIM client owns the window's input; `false` falls back to
+/// `winit`.
 pub fn sync(window: &WinitWindow, enabled: bool, area: Option<Rect>, switched: bool) -> bool {
     let Some(id) = super::x11_window_id(window) else {
         return false;
@@ -105,9 +121,10 @@ pub fn focus(window: &WinitWindow, focused: bool) {
     }
 }
 
-/// Synchronously forwards a key press or release to the XIM server.
-/// Returns `true` when the IME consumed the key (caller must not process it further).
-pub fn key(window: &WinitWindow, pressed: bool) -> bool {
+/// Asynchronously forwards a key event of an X11 window, with `modifiers` held, to the XIM server.
+/// Returns `true` when the IME now holds the key press (caller must not process it further; any
+/// key left unconsumed comes back through [`take_text`] as [`TextEvent::Returned`]).
+pub fn key(window: &WinitWindow, event: &KeyEvent, modifiers: ModifiersState) -> bool {
     let Some(id) = super::x11_window_id(window) else {
         return false;
     };
@@ -115,8 +132,8 @@ pub fn key(window: &WinitWindow, pressed: bool) -> bool {
     let Some(xim) = state.xim.as_mut() else {
         return false;
     };
-    match xim.key(id, pressed) {
-        Ok(consumed) => consumed,
+    match xim.key(id, event, modifiers) {
+        Ok(forwarded) => forwarded,
         Err(()) => {
             state.xim = None;
             state.retry_at = Some(Instant::now() + RETRY);
@@ -140,16 +157,27 @@ pub fn close(window: &WinitWindow) {
     }
 }
 
-/// Whether the XIM connection is actively focused and wants periodic polling (e.g. pointer selection
-/// from the candidate window).
-pub fn active() -> bool {
-    lock()
-        .xim
-        .as_ref()
-        .is_some_and(|xim| xim.windows.values().any(|w| w.enabled && w.focused))
+/// How often the event loop should check the XIM connection: `None` without an enabled focused
+/// window or a pending forwarded key press.
+pub fn polling() -> Option<Duration> {
+    let state = lock();
+    let xim = state.xim.as_ref()?;
+    let now = Instant::now();
+    if xim.handler.expects_reply(now) {
+        return Some(FAST_POLL);
+    }
+    let active = !xim.handler.pending_keys.is_empty()
+        || xim.windows.values().any(|w| w.enabled && w.focused);
+    let idle = now.saturating_duration_since(xim.last_activity) >= IDLE_AFTER
+        && xim
+            .handler
+            .preedit
+            .values()
+            .all(|preedit| preedit.text.is_empty());
+    active.then_some(if idle { IDLE_POLL } else { POLL })
 }
 
-/// Pumps pending XIM messages and returns whether any `Ime` events are queued.
+/// Pumps pending XIM messages and returns whether any text or returned key events are queued.
 pub fn poll() -> bool {
     let mut state = lock();
     let Some(xim) = state.xim.as_mut() else {
@@ -163,8 +191,8 @@ pub fn poll() -> bool {
     !xim.handler.events.is_empty()
 }
 
-/// Drains queued `Ime` events produced by the XIM server for `window`.
-pub fn take_text(window: &WinitWindow) -> Vec<Ime> {
+/// Drains queued [`TextEvent`]s produced by the XIM server for `window`, in order.
+pub fn take_text(window: &WinitWindow) -> Vec<TextEvent> {
     let Some(id) = super::x11_window_id(window) else {
         return Vec::new();
     };
@@ -244,8 +272,11 @@ struct Xim {
     handler: Handler,
     windows: HashMap<Window, WindowState>,
     active: Option<Window>,
-    pending_sync: u64,
     protocol: Atom,
+    last_activity: Instant,
+    heard: Instant,
+    probed: Option<Instant>,
+    hung: bool,
 }
 
 #[derive(Default)]
@@ -269,15 +300,19 @@ impl Xim {
             .reply()
             .ok()?
             .atom;
+        let now = Instant::now();
         let mut xim = Xim {
             client,
             handler: Handler::new(window),
             windows: HashMap::from([(window, WindowState::default())]),
             active: None,
-            pending_sync: 0,
             protocol,
+            last_activity: now,
+            heard: now,
+            probed: None,
+            hung: false,
         };
-        let deadline = Instant::now() + OPEN_TIMEOUT;
+        let deadline = now + OPEN_TIMEOUT;
         let ready = xim
             .pump_until(deadline, |xim| xim.handler.ics.contains_key(&window))
             .ok()?;
@@ -343,6 +378,9 @@ impl Xim {
         state.focused = focused;
         if !focused {
             state.keys.clear();
+            if let Some(ic) = self.handler.ics.get(&window) {
+                self.handler.pending_keys.remove(ic);
+            }
         }
         self.apply_focus()
     }
@@ -367,6 +405,7 @@ impl Xim {
             let _ = self.select_keys(old, false);
         }
         if let Some(new) = desired {
+            self.last_activity = Instant::now();
             if let Some(&ic) = self.handler.ics.get(&new) {
                 self.client.set_focus(im, ic).map_err(|_| ())?;
                 if let Some(spot) = self.windows.get(&new).and_then(|state| state.spot) {
@@ -408,13 +447,19 @@ impl Xim {
         Ok(())
     }
 
-    fn key(&mut self, window: Window, pressed: bool) -> Result<bool, ()> {
+    fn key(
+        &mut self,
+        window: Window,
+        event: &KeyEvent,
+        modifiers: ModifiersState,
+    ) -> Result<bool, ()> {
         if self.active != Some(window) {
             return Ok(false);
         }
         let Some(&ic) = self.handler.ics.get(&window) else {
             return Ok(false);
         };
+        let pressed = event.state == ElementState::Pressed;
         let want = if pressed {
             KEY_PRESS_EVENT
         } else {
@@ -423,38 +468,32 @@ impl Xim {
         let Some(raw) = self.raw_key(window, want)? else {
             return Ok(false);
         };
-        if !pressed {
-            self.client
-                .forward_event(self.handler.im_id, ic, ForwardEventFlag::empty(), &raw)
-                .map_err(|_| ())?;
-            return Ok(false);
+        if self.hung {
+            let behind = pressed && self.handler.events.iter().any(|&(at, _)| at == window);
+            if behind {
+                let returned = TextEvent::Returned(event.clone(), modifiers);
+                self.handler.push(ic, returned);
+            }
+            return Ok(behind);
         }
-        self.handler.expected = Some((raw.detail, raw.response_type));
-        self.handler.forwarded = false;
-        self.pending_sync = self.pending_sync.saturating_add(1);
         self.client
-            .forward_event(
-                self.handler.im_id,
-                ic,
-                ForwardEventFlag::SYNCHRONOUS,
-                &raw,
-            )
+            .forward_event(self.handler.im_id, ic, ForwardEventFlag::empty(), &raw)
             .map_err(|_| ())?;
-        let deadline = Instant::now() + KEY_TIMEOUT;
-        let result = loop {
-            self.pump()?;
-            if self.pending_sync == 0 {
-                self.pump()?;
-                break Ok(!self.handler.forwarded);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                break Err(());
-            }
-            std::thread::sleep((deadline - now).min(Duration::from_millis(1)));
-        };
-        self.handler.expected = None;
-        result
+        if pressed {
+            self.last_activity = Instant::now();
+            self.handler
+                .pending_keys
+                .entry(ic)
+                .or_default()
+                .push_back(PendingKey {
+                    detail: raw.detail,
+                    time: raw.time,
+                    sent_at: self.last_activity,
+                    event: event.clone(),
+                    modifiers,
+                });
+        }
+        Ok(pressed)
     }
 
     fn raw_key(&mut self, window: Window, want: u8) -> Result<Option<KeyPressEvent>, ()> {
@@ -486,6 +525,7 @@ impl Xim {
             self.handler.windows_by_ic.remove(&ic);
             self.handler.spots.remove(&ic);
             self.handler.preedit.remove(&ic);
+            self.handler.pending_keys.remove(&ic);
             let _ = self.client.destroy_ic(self.handler.im_id, ic);
         }
         if state.selected {
@@ -498,7 +538,7 @@ impl Xim {
         self.apply_focus()
     }
 
-    fn take_text(&mut self, window: Window) -> Vec<Ime> {
+    fn take_text(&mut self, window: Window) -> Vec<TextEvent> {
         let mut taken = Vec::new();
         let mut kept = Vec::with_capacity(self.handler.events.len());
         for (at, event) in self.handler.events.drain(..) {
@@ -516,10 +556,47 @@ impl Xim {
         loop {
             let event = match self.client.conn().poll_for_event() {
                 Ok(Some(event)) => event,
-                Ok(None) => return Ok(()),
+                Ok(None) => {
+                    let now = Instant::now();
+                    self.handler.expire_pending_keys(now);
+                    return self.check_alive(now);
+                }
                 Err(_) => return Err(()),
             };
             self.handle_event(event)?;
+        }
+    }
+
+    fn check_alive(&mut self, now: Instant) -> Result<(), ()> {
+        let Some(since) = self.handler.unheard_since(self.heard) else {
+            return Ok(());
+        };
+        if now.saturating_duration_since(since) < PROBE_AFTER {
+            return Ok(());
+        }
+        match self.probed.filter(|&at| at >= since) {
+            None => {
+                self.probed = Some(now);
+                self.client
+                    .get_im_values(self.handler.im_id, &[AttributeName::QueryInputStyle])
+                    .map_err(|_| ())?;
+            }
+            Some(at) if now.saturating_duration_since(at) >= PROBE_TIMEOUT => {
+                self.hung = true;
+                self.handler.return_keys(self.heard);
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    fn hear(&mut self) {
+        self.heard = Instant::now();
+        self.last_activity = self.heard;
+        if std::mem::take(&mut self.hung) {
+            for &ic in self.handler.ics.values() {
+                let _ = self.client.reset_ic(self.handler.im_id, ic);
+            }
         }
     }
 
@@ -572,6 +649,7 @@ impl Xim {
         if message.type_ != self.protocol {
             return Ok(false);
         }
+        self.hear();
         let (data, property) = match message.format {
             8 => (message.data.as_data8().to_vec(), None),
             32 => {
@@ -600,7 +678,6 @@ impl Xim {
         };
         match request {
             Request::SyncReply { .. } => {
-                self.pending_sync = self.pending_sync.saturating_sub(1);
                 self.delete_protocol_property(property);
                 Ok(true)
             }
@@ -725,6 +802,20 @@ struct Preedit {
     caret: usize,
 }
 
+struct PendingKey {
+    detail: u8,
+    time: u32,
+    sent_at: Instant,
+    event: KeyEvent,
+    modifiers: ModifiersState,
+}
+
+impl PendingKey {
+    fn is_recent(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.sent_at) < PROMPT_REPLY
+    }
+}
+
 #[derive(Default)]
 struct Handler {
     im_id: u16,
@@ -734,9 +825,8 @@ struct Handler {
     windows_by_ic: HashMap<u16, Window>,
     spots: HashMap<u16, (i16, i16)>,
     preedit: HashMap<u16, Preedit>,
-    expected: Option<(u8, u8)>,
-    forwarded: bool,
-    events: Vec<(Window, Ime)>,
+    pending_keys: HashMap<u16, VecDeque<PendingKey>>,
+    events: Vec<(Window, TextEvent)>,
     disconnected: bool,
 }
 
@@ -767,15 +857,66 @@ impl Handler {
         client.create_ic(im, attributes)
     }
 
-    fn push(&mut self, ic: u16, event: Ime) {
+    fn push(&mut self, ic: u16, event: TextEvent) {
         if let Some(&window) = self.windows_by_ic.get(&ic) {
             self.events.push((window, event));
         }
     }
 
+    fn expects_reply(&self, now: Instant) -> bool {
+        self.pending_keys
+            .values()
+            .any(|keys| keys.back().is_some_and(|key| key.is_recent(now)))
+    }
+
+    fn expire_pending_keys(&mut self, now: Instant) {
+        self.pending_keys.retain(|_, keys| {
+            while (keys.front())
+                .is_some_and(|key| now.saturating_duration_since(key.sent_at) >= PENDING_KEY_TTL)
+            {
+                keys.pop_front();
+            }
+            !keys.is_empty()
+        });
+    }
+
+    fn unheard_since(&self, heard: Instant) -> Option<Instant> {
+        self.pending_keys
+            .values()
+            .flatten()
+            .map(|key| key.sent_at)
+            .filter(|&at| at > heard)
+            .min()
+    }
+
+    fn return_keys(&mut self, heard: Instant) {
+        for ic in self.ics.values().copied().collect::<Vec<_>>() {
+            self.clear_preedit(ic);
+        }
+        for (ic, keys) in std::mem::take(&mut self.pending_keys) {
+            for key in keys.into_iter().filter(|key| key.sent_at > heard) {
+                self.push(ic, TextEvent::Returned(key.event, key.modifiers));
+            }
+        }
+    }
+
+    fn take_pending_key(&mut self, ic: u16, detail: u8, time: u32) -> Option<PendingKey> {
+        let now = Instant::now();
+        let keys = self.pending_keys.get_mut(&ic)?;
+        let exact = keys
+            .iter()
+            .position(|key| key.detail == detail && key.time == time);
+        let recent = || {
+            keys.iter()
+                .position(|key| key.detail == detail && key.is_recent(now))
+        };
+        let index = exact.or_else(recent)?;
+        keys.remove(index)
+    }
+
     fn clear_preedit(&mut self, ic: u16) {
         if self.preedit.remove(&ic).is_some() {
-            self.push(ic, Ime::Preedit(String::new(), None));
+            self.push(ic, TextEvent::Preedit(String::new(), None));
         }
     }
 
@@ -790,7 +931,7 @@ impl Handler {
             .take(preedit.caret)
             .map(|c| c.len_utf8())
             .sum();
-        self.push(ic, Ime::Preedit(text, Some((caret, caret))));
+        self.push(ic, TextEvent::Preedit(text, Some((caret, caret))));
     }
 
     fn resend_spot(&self, client: &mut XimClient, im: u16, ic: u16) -> Result<(), ClientError> {
@@ -851,7 +992,7 @@ impl ClientHandler<XimClient> for Handler {
         text: &str,
     ) -> Result<(), ClientError> {
         self.preedit.remove(&input_context_id);
-        self.push(input_context_id, Ime::Commit(text.to_owned()));
+        self.push(input_context_id, TextEvent::Commit(text.to_owned()));
         Ok(())
     }
 
@@ -859,12 +1000,17 @@ impl ClientHandler<XimClient> for Handler {
         &mut self,
         _client: &mut XimClient,
         _input_method_id: u16,
-        _input_context_id: u16,
+        input_context_id: u16,
         _flag: ForwardEventFlag,
         xev: KeyPressEvent,
     ) -> Result<(), ClientError> {
-        if self.expected == Some((xev.detail, xev.response_type)) {
-            self.forwarded = true;
+        if xev.response_type & 0x7f == KEY_PRESS_EVENT
+            && let Some(key) = self.take_pending_key(input_context_id, xev.detail, xev.time)
+        {
+            self.push(
+                input_context_id,
+                TextEvent::Returned(key.event, key.modifiers),
+            );
         }
         Ok(())
     }
@@ -876,7 +1022,7 @@ impl ClientHandler<XimClient> for Handler {
         input_context_id: u16,
     ) -> Result<(), ClientError> {
         self.preedit.insert(input_context_id, Preedit::default());
-        self.push(input_context_id, Ime::Preedit(String::new(), None));
+        self.push(input_context_id, TextEvent::Preedit(String::new(), None));
         self.resend_spot(client, input_method_id, input_context_id)
     }
 
@@ -937,7 +1083,7 @@ impl ClientHandler<XimClient> for Handler {
         input_context_id: u16,
     ) -> Result<(), ClientError> {
         self.preedit.remove(&input_context_id);
-        self.push(input_context_id, Ime::Preedit(String::new(), None));
+        self.push(input_context_id, TextEvent::Preedit(String::new(), None));
         Ok(())
     }
 
@@ -949,7 +1095,7 @@ impl ClientHandler<XimClient> for Handler {
         _preedit_text: &str,
     ) -> Result<(), ClientError> {
         self.preedit.remove(&input_context_id);
-        self.push(input_context_id, Ime::Preedit(String::new(), None));
+        self.push(input_context_id, TextEvent::Preedit(String::new(), None));
         Ok(())
     }
 
@@ -969,6 +1115,7 @@ enum Charset {
     Unsupported,
 }
 
+/// Decodes an X11 `COMPOUND_TEXT` byte sequence into UTF-8 without panicking.
 fn decode_compound_text(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return Some(String::new());
@@ -1011,7 +1158,13 @@ fn decode_compound_text(bytes: &[u8]) -> Option<String> {
                 if label.eq_ignore_ascii_case(b"utf8") || label.eq_ignore_ascii_case(b"utf-8") {
                     out.push_str(&String::from_utf8_lossy(payload));
                 } else {
-                    let enc = encoding_rs::Encoding::for_label(label)?;
+                    let enc = if label.eq_ignore_ascii_case(b"big5-0")
+                        || label.eq_ignore_ascii_case(b"big5hkscs-0")
+                    {
+                        encoding_rs::BIG5
+                    } else {
+                        encoding_rs::Encoding::for_label(label)?
+                    };
                     out.push_str(&enc.decode_without_bom_handling(payload).0);
                 }
                 i = end;
@@ -1056,6 +1209,7 @@ fn decode_compound_text(bytes: &[u8]) -> Option<String> {
                         b'F' => Charset::Iso8859(encoding_rs::ISO_8859_7),
                         b'G' => Charset::Iso8859(encoding_rs::ISO_8859_6),
                         b'H' => Charset::Iso8859(encoding_rs::ISO_8859_8),
+                        b'I' => Charset::Iso8859(encoding_rs::SHIFT_JIS),
                         b'L' => Charset::Iso8859(encoding_rs::ISO_8859_5),
                         b'M' => Charset::Iso8859(encoding_rs::WINDOWS_1254),
                         b'V' => Charset::Iso8859(encoding_rs::ISO_8859_10),
@@ -1138,31 +1292,33 @@ mod tests {
     use super::decode_compound_text;
 
     #[test]
-    fn compound_text_decodes_utf8_and_gb2312() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"\x1b%G");
-        bytes.extend_from_slice("你好".as_bytes());
-        bytes.extend_from_slice(b"\x1b%@");
-        assert_eq!(decode_compound_text(&bytes).as_deref(), Some("你好"));
-
-        let gb = b"\x1b$)A\xc4\xe3\xba\xc3";
-        assert_eq!(decode_compound_text(gb).as_deref(), Some("你好"));
+    fn decodes_mixed_gb2312_and_jis_compound_text() {
+        let bytes = [
+            0x1b, 0x24, 0x28, 0x41, 0x44, 0x63, //
+            0x1b, 0x24, 0x28, 0x42, 0x39, 0x25, 0x21, 0x24, 0x40, 0x24, 0x33, 0x26, 0x21, 0x2a,
+        ];
+        assert_eq!(
+            decode_compound_text(&bytes).as_deref(),
+            Some("你好，世界！")
+        );
     }
 
     #[test]
-    fn compound_text_decodes_extended_utf8_segment() {
-        let payload = "中文输入法".as_bytes();
-        let seg_len = b"utf8\x02".len() + payload.len();
-        let mut bytes = vec![
-            0x1b,
-            b'%',
-            b'/',
-            b'1',
-            ((seg_len >> 7) as u8) | 0x80,
-            ((seg_len & 0x7f) as u8) | 0x80,
-        ];
-        bytes.extend_from_slice(b"utf8\x02");
-        bytes.extend_from_slice(payload);
-        assert_eq!(decode_compound_text(&bytes).as_deref(), Some("中文输入法"));
+    fn decodes_utf8_and_extended_segments_and_rejects_malformed_without_panic() {
+        let mut utf8 = b"\x1b%G".to_vec();
+        utf8.extend_from_slice("你好 world".as_bytes());
+        utf8.extend_from_slice(b"\x1b%@");
+        assert_eq!(decode_compound_text(&utf8).as_deref(), Some("你好 world"));
+
+        assert_eq!(decode_compound_text(b"\x1b%Ga").as_deref(), Some("a"));
+
+        let payload = b"utf8\x02\xe4\xbd\xa0\xe5\xa5\xbd";
+        let mut ext = vec![0x1b, 0x25, 0x2f, 0x30, 0x80, 0x80 | payload.len() as u8];
+        ext.extend_from_slice(payload);
+        assert_eq!(decode_compound_text(&ext).as_deref(), Some("你好"));
+
+        assert_eq!(decode_compound_text(b"\x1b$(Z\x21\x21"), None);
+        assert_eq!(decode_compound_text(b"\x1b$("), None);
+        assert_eq!(decode_compound_text(b"\x1b%/0"), None);
     }
 }

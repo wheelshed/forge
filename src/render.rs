@@ -1,4 +1,4 @@
-//! Rex & `huacnlee/nex`-grounded pure-CPU UI and terminal grid renderer on `cpui-render 0.4.3`.
+//! Pure-CPU UI and terminal grid renderer on `cpui-render 0.5.0`.
 //!
 //! Pixel-exact visual references:
 //! - User's live Rex screenshots (`merino-dark`, single-line capsule sidebar tabs, green `>_`

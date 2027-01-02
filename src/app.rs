@@ -306,7 +306,6 @@ impl ForgeApp {
             if self.xim_active {
                 self.ime_allowed_sent = None;
                 self.ime_area_sent = None;
-                self.drain_xim_text();
                 return;
             }
             if prev_xim {
@@ -342,14 +341,26 @@ impl ForgeApp {
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn drain_xim_text(&mut self) {
+    fn drain_xim_text(&mut self, event_loop: &ActiveEventLoop) {
         let events = self
             .window
             .as_ref()
             .map(|w| crate::x11::xim::take_text(w))
             .unwrap_or_default();
-        for ime in events {
-            self.handle_ime(ime);
+        for ev in events {
+            match ev {
+                crate::x11::xim::TextEvent::Commit(text) => {
+                    self.handle_ime(Ime::Commit(text));
+                }
+                crate::x11::xim::TextEvent::Preedit(text, cursor) => {
+                    self.handle_ime(Ime::Preedit(text, cursor));
+                }
+                crate::x11::xim::TextEvent::Returned(event, modifiers) => {
+                    if !self.try_handle_shortcut(&event, modifiers, event_loop) {
+                        self.dispatch_terminal_key(&event, modifiers);
+                    }
+                }
+            }
         }
     }
 
@@ -1407,7 +1418,7 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                 #[cfg(all(unix, not(target_os = "macos")))]
                 if let Some(w) = &self.window {
                     crate::x11::xim::focus(w, focused);
-                    self.drain_xim_text();
+                    self.drain_xim_text(event_loop);
                 }
                 if focused {
                     self.trigger_auto_update_check();
@@ -1446,10 +1457,9 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
                     && self.context_menu.is_none()
                     && let Some(w) = &self.window
                 {
-                    let pressed = event.state == ElementState::Pressed;
-                    let consumed = crate::x11::xim::key(w, pressed);
-                    self.drain_xim_text();
-                    if consumed || !pressed {
+                    let forwarded = crate::x11::xim::key(w, &event, self.modifiers);
+                    self.drain_xim_text(event_loop);
+                    if forwarded || event.state != ElementState::Pressed {
                         return;
                     }
                 }
@@ -1963,6 +1973,8 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
             }
             WindowEvent::RedrawRequested => {
                 self.render();
+                #[cfg(all(unix, not(target_os = "macos")))]
+                self.drain_xim_text(event_loop);
             }
             _ => {}
         }
@@ -1973,11 +1985,14 @@ impl ApplicationHandler<UserEvent> for ForgeApp {
         let mut wake_at: Option<Instant> = None;
 
         #[cfg(all(unix, not(target_os = "macos")))]
-        if crate::x11::xim::active() {
+        {
             if crate::x11::xim::poll() {
-                self.drain_xim_text();
+                self.drain_xim_text(event_loop);
             }
-            wake_at = Some(now + crate::x11::xim::POLL);
+            if let Some(every) = crate::x11::xim::polling() {
+                let next = now + every;
+                wake_at = Some(wake_at.map_or(next, |w| w.min(next)));
+            }
         }
 
         if self.config.cursor_blink

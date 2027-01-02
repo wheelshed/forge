@@ -10,7 +10,7 @@ repository = "https://github.com/wheelshed/forge"
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
 arboard = { version = "3", default-features = false }
-cpui-render = "0.4.3"
+cpui-render = "0.5.0"
 dirs = "7"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
